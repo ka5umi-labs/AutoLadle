@@ -1,0 +1,27 @@
+use std::io;
+
+#[derive(Debug, thiserror::Error)]
+pub enum AppError {
+    #[error("配置错误：{0}")]
+    Config(String),
+    #[error("窗口或系统操作失败：{0}")]
+    Platform(String),
+    /// Input attempt failed or was interrupted; re-observe at the usual cadence,
+    /// not the exponential window/capture outage backoff.
+    #[error("输入未完成：{0}")]
+    Input(String),
+    #[error("界面错误：{0}")]
+    Ui(String),
+    #[error("工作线程已退出")]
+    Disconnected,
+    #[error("文件操作失败：{0}")]
+    Io(#[from] io::Error),
+    #[error("TOML 格式错误：{0}")]
+    Toml(#[from] toml::de::Error),
+    #[error("配置序列化失败：{0}")]
+    Serialize(#[from] toml::ser::Error),
+    #[error("图像处理失败：{0}")]
+    Image(#[from] image::ImageError),
+}
+
+pub type Result<T> = std::result::Result<T, AppError>;

@@ -1,0 +1,366 @@
+use crate::error::{AppError, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpgradeMode {
+    Click,
+    #[default]
+    LongPress,
+}
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    pub privileges: Privileges,
+    pub features: Features,
+    pub upgrade: Upgrade,
+    pub tasks: Tasks,
+    pub random_events: RandomEvents,
+    pub anti_detect: AntiDetect,
+    pub window: Window,
+    pub hotkeys: Hotkeys,
+    pub templates: Templates,
+}
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Privileges {
+    pub ad_free_pass: bool,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Features {
+    pub auto_upgrade: bool,
+    pub auto_recipe_upgrade: bool,
+    pub auto_collect_dishes: bool,
+    pub auto_daily_tasks: bool,
+    pub auto_random_events: bool,
+    pub auto_popup_recovery: bool,
+}
+impl Default for Features {
+    fn default() -> Self {
+        Self {
+            auto_upgrade: true,
+            auto_recipe_upgrade: true,
+            auto_collect_dishes: true,
+            auto_daily_tasks: true,
+            auto_random_events: true,
+            auto_popup_recovery: true,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Upgrade {
+    pub mode: UpgradeMode,
+    pub long_press_min_ms: u64,
+    pub long_press_max_ms: u64,
+    pub cooldown_ms: u64,
+}
+impl Default for Upgrade {
+    fn default() -> Self {
+        Self {
+            mode: UpgradeMode::LongPress,
+            long_press_min_ms: 450,
+            long_press_max_ms: 900,
+            cooldown_ms: 1600,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tasks {
+    pub daily_mission: bool,
+    pub achievement: bool,
+    pub mail_or_gift: bool,
+}
+impl Default for Tasks {
+    fn default() -> Self {
+        Self {
+            daily_mission: true,
+            achievement: true,
+            mail_or_gift: true,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RandomEvents {
+    pub butterfly: bool,
+    pub event_snail: bool,
+    pub offline_reward: bool,
+    pub recipe_bubble: bool,
+    pub cat_feed: bool,
+    pub hot_air_balloon: bool,
+    pub camera_mission: bool,
+    pub frog_prince: bool,
+    pub jar_fairy: bool,
+    pub double_reward: bool,
+}
+impl Default for RandomEvents {
+    fn default() -> Self {
+        Self {
+            butterfly: false,
+            event_snail: false,
+            offline_reward: false,
+            recipe_bubble: true,
+            cat_feed: true,
+            hot_air_balloon: true,
+            camera_mission: true,
+            frog_prince: false,
+            jar_fairy: false,
+            double_reward: false,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AntiDetect {
+    pub scan_interval_min_ms: u64,
+    pub scan_interval_max_ms: u64,
+    pub click_inner_margin_ratio: f32,
+    pub smooth_move: bool,
+    pub smooth_move_steps: u32,
+    pub micro_break_enabled: bool,
+    pub micro_break_interval_secs: u64,
+    pub micro_break_min_ms: u64,
+    pub micro_break_max_ms: u64,
+}
+impl Default for AntiDetect {
+    fn default() -> Self {
+        Self {
+            scan_interval_min_ms: 800,
+            scan_interval_max_ms: 1500,
+            click_inner_margin_ratio: 0.18,
+            smooth_move: true,
+            smooth_move_steps: 5,
+            micro_break_enabled: true,
+            micro_break_interval_secs: 300,
+            micro_break_min_ms: 2200,
+            micro_break_max_ms: 5500,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Window {
+    pub process_name: String,
+    pub title_keyword: String,
+    pub require_foreground: bool,
+    pub auto_resize: bool,
+    pub target_client_width: u32,
+    pub target_client_height: u32,
+    pub class_filter: Option<String>,
+}
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            process_name: "WeChatAppEx".into(),
+            title_keyword: "猫咪和汤".into(),
+            require_foreground: true,
+            auto_resize: false,
+            target_client_width: 720,
+            target_client_height: 1280,
+            class_filter: None,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Hotkeys {
+    pub toggle_pause: String,
+    pub safe_exit: String,
+    pub quick_capture: String,
+}
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            toggle_pause: "F8".into(),
+            safe_exit: "F9".into(),
+            quick_capture: "F10".into(),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Templates {
+    pub manifest_path: PathBuf,
+    pub override_dir: PathBuf,
+    pub calibration_enabled: bool,
+}
+impl Default for Templates {
+    fn default() -> Self {
+        Self {
+            manifest_path: "assets/templates/manifest.toml".into(),
+            override_dir: "assets/templates_override".into(),
+            calibration_enabled: true,
+        }
+    }
+}
+impl AppConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let cfg: Self = toml::from_str(&fs::read_to_string(path)?)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+    pub fn save(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        let directory = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(toml::to_string_pretty(self)?.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|e| AppError::Io(e.error))?;
+        Ok(())
+    }
+    pub fn validate(&self) -> Result<()> {
+        fn range(label: &str, low: u64, high: u64, min: u64, max: u64) -> Result<()> {
+            if low < min || low > high || high > max {
+                return Err(AppError::Config(format!(
+                    "{label}: 应满足 {min} ≤ 最小值 ≤ 最大值 ≤ {max}"
+                )));
+            }
+            Ok(())
+        }
+        let a = &self.anti_detect;
+        range(
+            "扫描间隔",
+            a.scan_interval_min_ms,
+            a.scan_interval_max_ms,
+            80,
+            120_000,
+        )?;
+        range(
+            "微休顿",
+            a.micro_break_min_ms,
+            a.micro_break_max_ms,
+            1,
+            600_000,
+        )?;
+        range(
+            "微休顿周期",
+            a.micro_break_interval_secs,
+            a.micro_break_interval_secs,
+            1,
+            86400,
+        )?;
+        range(
+            "长按",
+            self.upgrade.long_press_min_ms,
+            self.upgrade.long_press_max_ms,
+            1,
+            10_000,
+        )?;
+        range(
+            "升级冷却",
+            self.upgrade.cooldown_ms,
+            self.upgrade.cooldown_ms,
+            100,
+            600_000,
+        )?;
+        if !(0.0..0.5).contains(&a.click_inner_margin_ratio)
+            || !(1..=128).contains(&a.smooth_move_steps)
+        {
+            return Err(AppError::Config(
+                "随机边距须属于 [0,0.5)，移动步数须为 1..128".into(),
+            ));
+        }
+        let w = &self.window;
+        if w.process_name.trim().is_empty()
+            || !(100..=8192).contains(&w.target_client_width)
+            || !(100..=8192).contains(&w.target_client_height)
+        {
+            return Err(AppError::Config(
+                "请指定进程及有效客户区尺寸 (100..8192)".into(),
+            ));
+        }
+        if self.templates.manifest_path.as_os_str().is_empty()
+            || self.templates.override_dir.as_os_str().is_empty()
+        {
+            return Err(AppError::Config("模板路径不能为空".into()));
+        }
+        let mut keys = std::collections::HashSet::new();
+        for text in [
+            &self.hotkeys.toggle_pause,
+            &self.hotkeys.safe_exit,
+            &self.hotkeys.quick_capture,
+        ] {
+            if !keys.insert(crate::platform::hotkey::parse(text)?) {
+                return Err(AppError::Config(format!("热键重复: {text}")));
+            }
+        }
+        if !self.privileges.ad_free_pass
+            && (self.random_events.frog_prince
+                || self.random_events.jar_fairy
+                || self.random_events.butterfly
+                || self.random_events.event_snail
+                || self.random_events.offline_reward
+                || self.random_events.double_reward)
+        {
+            tracing::warn!(
+                "未开启免广告权限；即使已勾选，青蛙、罐子、蝴蝶、蜗牛、离线与双倍奖励也不会执行"
+            );
+        }
+        Ok(())
+    }
+    /// Only the worker consumes the effective snapshot; preserve the user's preferences on disk.
+    pub fn enforce_privileges(&mut self) {
+        if !self.privileges.ad_free_pass {
+            self.random_events.frog_prince = false;
+            self.random_events.jar_fairy = false;
+            self.random_events.double_reward = false;
+            self.random_events.butterfly = false;
+            self.random_events.event_snail = false;
+            self.random_events.offline_reward = false;
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn example_roundtrip_and_privileges() -> Result<()> {
+        let mut cfg: AppConfig = toml::from_str(include_str!("../config.example.toml"))?;
+        assert_eq!(cfg, AppConfig::default());
+        cfg.random_events.frog_prince = true;
+        cfg.random_events.jar_fairy = true;
+        cfg.random_events.double_reward = true;
+        cfg.random_events.butterfly = true;
+        cfg.random_events.event_snail = true;
+        cfg.random_events.offline_reward = true;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        cfg.save(&path)?;
+        let mut read = AppConfig::load(&path)?;
+        assert_eq!(read, cfg);
+        read.enforce_privileges();
+        assert!(
+            !read.random_events.frog_prince
+                && !read.random_events.jar_fairy
+                && !read.random_events.butterfly
+                && !read.random_events.event_snail
+                && !read.random_events.offline_reward
+                && read.random_events.cat_feed
+                && read.random_events.recipe_bubble
+                && !read.random_events.double_reward
+        );
+        cfg.privileges.ad_free_pass = true;
+        cfg.save(&path)?;
+        assert_eq!(AppConfig::load(&path)?, cfg);
+        Ok(())
+    }
+    #[test]
+    fn rejects_inverted_interval_and_alias_hotkeys() {
+        let mut c = AppConfig::default();
+        c.anti_detect.scan_interval_max_ms = 5;
+        assert!(c.validate().is_err());
+        c.anti_detect = AntiDetect::default();
+        c.hotkeys.safe_exit = "f8".into();
+        assert!(c.validate().is_err());
+    }
+}

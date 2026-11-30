@@ -1,0 +1,1254 @@
+//! Corpus oracle: annotations are in ORIGINAL screenshot pixels, independent of the manifest.
+//! No HWND, mouse input, wall-clock sleeps or user override templates are used here.
+use autoladle::{
+    config::AppConfig,
+    engine::state_machine::{
+        Action, ActionExecutor, ActionKind, AutomationEngine, Detection, VisionDetector,
+    },
+    error::{AppError, Result},
+    vision::{FrameBuffer, roi::Rect, template::TemplateCache},
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{self, Write},
+    path::Path,
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+
+const TOP: u32 = 55;
+const HUD: &[u8] = &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28];
+// Numeric keys are test-only: the matcher never sees a filename or corpus index.
+const SNAIL: u8 = 30;
+const BUTTERFLY: u8 = 31;
+const MAIL: u8 = 32;
+const FEED: u8 = 33;
+const PLAY: u8 = 34;
+// The upper boundary exercises all seven reward images, both mailboxes and
+// both cat pages, plus two busy HUD negatives (including the flying entities).
+const BOUNDARY: &[u8] = &[
+    2, 8, 10, 11, 12, 17, 28, 29, SNAIL, BUTTERFLY, MAIL, FEED, PLAY,
+];
+const OPTIONAL: &[(u8, &str)] = &[
+    (SNAIL, "client-1796020027313978700.png"),
+    (BUTTERFLY, "client-1796020086291571400.png"),
+    (MAIL, "client-1796018559185692800.png"),
+    (FEED, "client-1796020059541202100.png"),
+    (PLAY, "client-1796020040140477200.png"),
+];
+fn filename(n: u8) -> String {
+    if n == 1 {
+        return "client.png".into();
+    }
+    OPTIONAL
+        .iter()
+        .find(|(key, _)| *key == n)
+        .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
+}
+const ROOT: &str = env!("CARGO_MANIFEST_DIR");
+fn problem(s: impl Into<String>) -> AppError {
+    AppError::Config(s.into())
+}
+
+// Decode private PNGs once, even when Cargo runs the tests in parallel. Only the
+// read-only source pixels are shared; each replay owns its own matcher state.
+type Frames = BTreeMap<u8, FrameBuffer>;
+fn load_frames(root: &Path) -> Result<Option<Frames>> {
+    let dir = root.join("captures");
+    match fs::metadata(&dir) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            writeln!(
+                io::stderr().lock(),
+                "SKIP real capture replay: {} absent (synthetic tests are independent)",
+                dir.display()
+            )?;
+            return Ok(None);
+        }
+        Err(e) => return Err(e.into()),
+        Ok(m) if !m.is_dir() => return Err(problem("captures exists but is not a directory")),
+        Ok(_) => {}
+    }
+    let mut frames = BTreeMap::new();
+    for n in (1..=29)
+        .filter(|n| *n != 27)
+        .chain(OPTIONAL.iter().map(|&(n, _)| n))
+    {
+        let path = dir.join(filename(n));
+        if n >= SNAIL && !path.try_exists()? {
+            continue;
+        }
+        let img = image::open(&path)
+            .map_err(|e| problem(format!("required capture {}: {e}", path.display())))?
+            .into_rgba8();
+        let (w, h) = img.dimensions();
+        assert_eq!(
+            (w, h),
+            match n {
+                1..=10 => (521, 981),
+                11..=29 => (522, 985),
+                _ => (535, 1008),
+            },
+            "client{n}"
+        );
+        let mut f = FrameBuffer {
+            width: w,
+            height: h,
+            rgba: img.into_raw(),
+            gray: Vec::new(),
+        };
+        assert!(f.refresh_gray());
+        // Check actual plane alignment, not just a claimed crop height.
+        let first = TOP as usize * w as usize;
+        let rgba = f.rgba[4 * first..4 * (first + w as usize)].to_vec();
+        let gray = f.gray[first..first + w as usize].to_vec();
+        assert_eq!(f.strip_wechat_chrome(), TOP, "client{n}: toolbar");
+        assert_eq!((f.width, f.height), (w, h - TOP));
+        assert_eq!(&f.rgba[..4 * w as usize], rgba);
+        assert_eq!(&f.gray[..w as usize], gray);
+        assert_eq!(f.gray.len(), (w * (h - TOP)) as usize);
+        assert_eq!(f.rgba.len(), 4 * f.gray.len());
+        frames.insert(n, f);
+    }
+    assert_eq!(frames.range(..SNAIL).count(), 28);
+    Ok(Some(frames))
+}
+fn stock_cache(root: &Path) -> Result<TemplateCache> {
+    let mut cfg = AppConfig::load(&root.join("config.example.toml"))?.templates;
+    cfg.manifest_path = root.join(cfg.manifest_path);
+    // Personal samples must never silently fix a broken stock template.
+    let empty = tempfile::tempdir()?;
+    cfg.override_dir = empty.path().into();
+    let cache = TemplateCache::load(&cfg)?;
+    cache.validate_complete()?;
+    Ok(cache)
+}
+struct Corpus {
+    frames: &'static Frames,
+    cache: TemplateCache,
+}
+impl Corpus {
+    fn open() -> Result<Option<Self>> {
+        static FRAMES: OnceLock<std::result::Result<Option<Frames>, String>> = OnceLock::new();
+        let root = Path::new(ROOT);
+        let Some(frames) = FRAMES
+            .get_or_init(|| load_frames(root).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(|e| problem(e.as_str()))?
+        else {
+            return Ok(None);
+        };
+        let cache = stock_cache(root)?;
+        Ok(Some(Self { frames, cache }))
+    }
+    fn select(&mut self, n: u8) -> Result<(&FrameBuffer, &TemplateCache)> {
+        let f = self
+            .frames
+            .get(&n)
+            .ok_or_else(|| problem(format!("missing client{n}")))?;
+        self.cache.prepare(f.width, f.height)?;
+        Ok((f, &self.cache))
+    }
+}
+
+#[test]
+fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
+    // A newly shipped template must not bypass the corpus just by being absent
+    // from LABELS. Conversely, a misspelled annotation must not pass as all misses.
+    #[derive(serde::Deserialize)]
+    struct Entries {
+        templates: Vec<Id>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Id {
+        id: String,
+    }
+    let entries: Entries = toml::from_str(&fs::read_to_string(
+        Path::new(ROOT).join("assets/templates/manifest.toml"),
+    )?)?;
+    let declared: BTreeSet<_> = entries
+        .templates
+        .iter()
+        .map(|row| row.id.as_str())
+        .collect();
+    let annotated: BTreeSet<_> = LABELS.iter().map(|l| l.id).collect();
+    assert_eq!(annotated.len(), LABELS.len(), "duplicate annotation ID");
+    assert_eq!(
+        annotated, declared,
+        "annotate every default template across the entire corpus"
+    );
+    assert_eq!(annotated.len(), 40);
+    Ok(())
+}
+
+// Half-open annotation; deliberately independent of manifest ROIs and click offsets.
+type BoxPx = (u32, u32, u32, u32);
+fn inside((l, t, r, b): BoxPx, x: u32, y: u32) -> bool {
+    (l..r).contains(&x) && (t..b).contains(&y)
+}
+fn center(r: Rect) -> (u32, u32) {
+    (r.x + r.width / 2, TOP + r.y + r.height / 2)
+}
+struct Label {
+    id: &'static str,
+    present: &'static [u8],
+    area: BoxPx,
+}
+const fn label(id: &'static str, present: &'static [u8], area: BoxPx) -> Label {
+    Label { id, present, area }
+}
+const LABELS: &[Label] = &[
+    label(
+        "upgrade",
+        &[2, 3, 4, 5, 6, 7, 9, 12, 28],
+        (56, 802, 82, 837),
+    ),
+    label("collect_dishes", HUD, (10, 965, 510, 985)),
+    // client28's clipboard has a coral badge at (494,174), just like client2.
+    label("daily_mission", HUD, (462, 166, 502, 206)),
+    label("camera_mission", &[28], (461, 627, 503, 671)),
+    label("recipe_book", HUD, (382, 820, 436, 883)),
+    // client13: level-up text covers the envelope; not an actionable banner.
+    label("mail_banner", &[12, 28], (236, 185, 290, 237)),
+    label("frog_prince", &[6, 7], (16, 343, 69, 397)),
+    label(
+        "butterfly",
+        &[2, 3, 4, 5, 6, 7, 9, 13, 28],
+        (13, 350, 68, 459),
+    ),
+    label("event_snail", &[2, 3, 4, 5, 28], (11, 345, 70, 399)),
+    // Raw-client centers from the scene itself, not the left-rail icons. The
+    // frog and snail have speech bubbles; the airborne yellow pair is above the snail.
+    label("frog_entity", &[7], (255, 499, 268, 522)),
+    label("snail_entity", &[28], (252, 493, 272, 524)),
+    label("butterfly_entity", &[28], (245, 430, 258, 441)),
+    label("jar_fairy", &[12], (86, 439, 466, 704)),
+    label("hot_air_balloon", &[12], (61, 57, 450, 361)),
+    label("recipe_bubble", &[5, 9, 13], (18, 269, 502, 872)),
+    label(
+        "claim_reward",
+        &[8, 10, 11, 12, 29, SNAIL, BUTTERFLY],
+        (185, 544, 367, 701),
+    ),
+    label("camera_shutter", &[24], (209, 752, 309, 847)),
+    // The download glyph remains visible under the client26 success overlay.
+    label("camera_preview", &[25, 26], (45, 891, 112, 976)),
+    label("task_claim", &[20, 22], (365, 274, 449, 720)),
+    label("achievement_tab", &[20, 21], (261, 213, 463, 264)),
+    label("recipe_upgrade_btn", &[18], (307, 784, 468, 846)),
+    label("mail_claim_all", &[17, MAIL], (185, 711, 338, 774)),
+    label("store_marker", &[14, 15], (48, 209, 241, 266)),
+    label("settings_marker", &[16], (80, 215, 448, 617)),
+    label("event_popup_marker", &[1], (67, 247, 448, 904)),
+    label("task_marker", &[20, 21], (60, 213, 264, 262)),
+    label("achievement_marker", &[22, 23], (260, 213, 463, 262)),
+    label("recipe_marker", &[18, 19], (165, 742, 362, 786)),
+    label("mail_marker", &[17, MAIL], (259, 242, 439, 289)),
+    label("frog_reward_marker", &[8], (180, 437, 341, 503)),
+    label(
+        "butterfly_reward_marker",
+        &[10, BUTTERFLY],
+        (222, 473, 294, 536),
+    ),
+    label("offline_reward_marker", &[11], (174, 347, 350, 419)),
+    label("snail_reward_marker", &[29, SNAIL], (177, 440, 347, 506)),
+    label("jar_reward_marker", &[12], (176, 596, 412, 650)),
+    label("jar_claim_reward", &[12], (226, 641, 362, 697)),
+    label("cat_feed_marker", &[FEED], (170, 287, 376, 319)),
+    label("cat_feed_x2", &[FEED], (147, 716, 279, 769)),
+    label("cat_feed_normal", &[FEED], (283, 716, 392, 769)),
+    label("cat_play_marker", &[PLAY], (120, 678, 416, 718)),
+    label("share_success", &[26], (63, 482, 458, 545)),
+];
+
+// Game coordinates. In particular none of the top zones include WeChat chrome.
+fn percent_rect(f: &FrameBuffer, x: u32, y: u32, w: u32, h: u32) -> Rect {
+    Rect {
+        x: f.width * x / 100,
+        y: f.height * y / 100,
+        width: f.width * w / 100,
+        height: f.height * h / 100,
+    }
+}
+fn backdrops(f: &FrameBuffer) -> [Rect; 4] {
+    [(3, 4, 4, 2), (92, 4, 4, 2), (3, 91, 6, 4), (90, 91, 6, 4)]
+        .map(|(x, y, w, h)| percent_rect(f, x, y, w, h))
+}
+fn fixture(f: &FrameBuffer) -> FrameBuffer {
+    FrameBuffer {
+        width: f.width,
+        height: f.height,
+        rgba: f.rgba.clone(),
+        gray: Vec::new(),
+    }
+}
+fn paint(f: &mut FrameBuffer, r: Rect, rgb: [u8; 3]) {
+    for y in r.y..r.y + r.height {
+        for x in r.x..r.x + r.width {
+            let i = ((y * f.width + x) * 4) as usize;
+            f.rgba[i..i + 3].copy_from_slice(&rgb);
+        }
+    }
+}
+
+// Multiple instances are legal, but another lightning glyph elsewhere in the scene is not.
+fn on_bubble(n: u8, x: u32, y: u32) -> bool {
+    let centers: &[(u32, u32)] = match n {
+        5 => &[(115, 322), (420, 631)],
+        9 => &[(443, 688), (177, 801), (417, 829)],
+        13 => &[(270, 340)],
+        _ => &[],
+    };
+    centers
+        .iter()
+        .any(|&(cx, cy)| cx.abs_diff(x).pow(2) + cy.abs_diff(y).pow(2) <= 20 * 20)
+}
+fn check_coin(n: u8, (cx, cy): (u32, u32), (x, y): (u32, u32)) {
+    let slot = |p: u32| (p.saturating_sub(13) / 62).min(7);
+    assert_eq!(
+        slot(cx),
+        slot(x),
+        "client{n}: price and dish belong to different slots"
+    );
+    assert!(
+        y < cy && (917..=960).contains(&y),
+        "client{n}: dish target ({x},{y}) still on price / off shelf"
+    );
+    let bowl_x = 44 + 62 * slot(cx);
+    assert!(
+        x.abs_diff(bowl_x) <= 20,
+        "client{n}: action misses dish body: {x} vs {bowl_x}"
+    );
+}
+
+// Exact rectangles of the pictured controls, in the original uncropped client.
+fn area(n: u8, l: &Label) -> BoxPx {
+    match (n, l.id) {
+        (8 | 10 | 29, "claim_reward") => (193, 546, 328, 609),
+        (11, "claim_reward") => (192, 612, 330, 674),
+        (12, "claim_reward" | "jar_claim_reward") => (225, 641, 363, 698),
+        (SNAIL, "claim_reward") => (202, 565, 334, 618),
+        (BUTTERFLY, "claim_reward") => (202, 567, 334, 620),
+        (SNAIL, "snail_reward_marker") => (193, 447, 344, 491),
+        (BUTTERFLY, "butterfly_reward_marker") => (244, 508, 292, 537),
+        (MAIL, "mail_marker") => (268, 252, 449, 296),
+        (MAIL, "mail_claim_all") => (197, 740, 347, 786),
+        _ => l.area,
+    }
+}
+fn scaled(f: &FrameBuffer, pct: u32) -> Result<FrameBuffer> {
+    let src = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(f.width, f.height, &f.rgba[..])
+        .ok_or_else(|| problem("bad source RGBA"))?;
+    let w = (f.width * pct + 50) / 100;
+    let h = (f.height * pct + 50) / 100;
+    let resized = image::imageops::resize(&src, w, h, image::imageops::FilterType::Triangle);
+    let mut out = FrameBuffer {
+        width: w,
+        height: h,
+        rgba: resized.into_raw(),
+        gray: Vec::new(),
+    };
+    assert!(out.refresh_gray());
+    Ok(out)
+}
+// Inverse projection uses the actual rounded raster dimensions. Add the source
+// toolbar once, AFTER unscaling the pure canvas (not a 55px synthetic toolbar).
+fn original_point(x: u32, y: u32, f: &FrameBuffer, original: &FrameBuffer) -> (u32, u32) {
+    (
+        (x * original.width + f.width / 2) / f.width,
+        TOP + (y * original.height + f.height / 2) / f.height,
+    )
+}
+// Each scale has its own calibration/cache; private PNGs stay decoded only once.
+fn inspect_scale(frames: &Frames, pct: u32) -> Result<(usize, usize, Vec<String>)> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut mistakes = Vec::new();
+    let mut positives = 0;
+    let mut negatives = 0;
+    for (&n, original) in frames {
+        if pct == 125 && !BOUNDARY.contains(&n) {
+            continue;
+        }
+        let resized;
+        let frame = if pct == 100 {
+            original
+        } else {
+            resized = scaled(original, pct)?;
+            &resized
+        };
+        cache.prepare(frame.width, frame.height)?;
+        let project =
+            |r: Rect| original_point(r.x + r.width / 2, r.y + r.height / 2, frame, original);
+        for l in LABELS {
+            let hit = cache.detect_scored(l.id, frame);
+            let expected = l.present.contains(&n);
+            if expected {
+                positives += 1;
+            } else {
+                negatives += 1;
+            }
+            if expected != hit.is_some() {
+                mistakes.push(format!(
+                    "{} @ {pct}% / {}: expected {expected}, got {hit:?}",
+                    filename(n),
+                    l.id
+                ));
+            } else if let Some((r, score)) = hit {
+                if n >= SNAIL || l.id == "claim_reward" {
+                    println!("{} @ {pct}% / {}: ZNCC {score:.4} {r:?}", filename(n), l.id);
+                }
+                let (x, y) = project(r);
+                let bounds = area(n, l);
+                if !inside(bounds, x, y) || (l.id == "recipe_bubble" && !on_bubble(n, x, y)) {
+                    mistakes.push(format!(
+                        "{} @ {pct}% / {}: hit center ({x},{y}) outside {bounds:?}",
+                        filename(n),
+                        l.id
+                    ));
+                }
+                let action = cache.action_rect(l.id, r).ok_or_else(|| {
+                    problem(format!(
+                        "{} @ {pct}%: {} target escapes canvas",
+                        filename(n),
+                        l.id
+                    ))
+                })?;
+                if l.id == "collect_dishes" {
+                    check_coin(n, (x, y), project(action));
+                }
+                if matches!(
+                    l.id,
+                    "claim_reward"
+                        | "jar_claim_reward"
+                        | "cat_feed_x2"
+                        | "cat_feed_normal"
+                        | "mail_claim_all"
+                ) {
+                    let (x1, y1) = original_point(action.x, action.y, frame, original);
+                    let (x2, y2) = original_point(
+                        action.x + action.width - 1,
+                        action.y + action.height - 1,
+                        frame,
+                        original,
+                    );
+                    if !(inside(bounds, x1, y1) && inside(bounds, x2, y2)) {
+                        mistakes.push(format!("{} @ {pct}% / {}: actionable corners ({x1},{y1})..({x2},{y2}) outside {bounds:?}",filename(n),l.id));
+                    }
+                }
+            }
+        }
+    }
+    Ok((positives, negatives, mistakes))
+}
+#[test]
+fn real_corpus_recognition_and_click_geometry() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut positives = 0;
+    let mut negatives = 0;
+    let mut mistakes = Vec::new();
+    std::thread::scope(|scope| -> Result<()> {
+        let mut jobs = Vec::new();
+        let frames = corpus.frames;
+        for pct in [100, 80, 120, 125] {
+            jobs.push(
+                std::thread::Builder::new()
+                    .name(format!("matrix-{pct}"))
+                    .spawn_scoped(scope, move || inspect_scale(frames, pct))?,
+            );
+        }
+        for job in jobs {
+            let (hits, misses, report) = job
+                .join()
+                .map_err(|_| problem("matrix worker failed; see test output"))??;
+            positives += hits;
+            negatives += misses;
+            mistakes.extend(report);
+        }
+        Ok(())
+    })?;
+    assert_eq!(
+        positives + negatives,
+        (3 * corpus.frames.len()
+            + BOUNDARY
+                .iter()
+                .filter(|n| corpus.frames.contains_key(n))
+                .count())
+            * LABELS.len()
+    );
+    writeln!(
+        io::stderr().lock(),
+        "matrix: {positives} expected hits + {negatives} expected misses; {} disagreements",
+        mistakes.len()
+    )?;
+    assert!(
+        mistakes.is_empty(),
+        "real corpus disagreements:\n{}",
+        mistakes.join("\n")
+    );
+    // Controlled counterfactual for the absent unbadged clipboard photograph. Only
+    // desaturate the measured badge disks; artwork, geometry AND luma remain unchanged.
+    let (original, cache) = corpus.select(28)?;
+    let mut f = fixture(original);
+    let pristine = f.rgba.clone();
+    for (id, x, y) in [
+        ("daily_mission", 494, 174),
+        ("recipe_book", 421, 842),
+        ("camera_mission", 497, 635),
+    ] {
+        f.rgba.copy_from_slice(&pristine);
+        assert!(f.refresh_gray());
+        assert!(cache.detect(id, &f).is_some(), "baseline {id}");
+        for yy in y - 7..=y + 7 {
+            for xx in x - 7..=x + 7 {
+                let i = ((yy - TOP) * f.width + xx) as usize;
+                f.rgba[4 * i..4 * i + 3].fill(f.gray[i]);
+            }
+        }
+        assert!(f.refresh_gray());
+        assert!(
+            cache.detect(id, &f).is_none(),
+            "{id} unexpectedly survived badge desaturation"
+        );
+    }
+    Ok(())
+}
+
+// Exercise the public production matcher + offset contract. The executor records input
+// instead of sending it. A tick must return exactly what it dispatched (including None).
+struct RealDetector<'a>(&'a TemplateCache);
+impl VisionDetector for RealDetector<'_> {
+    fn detect(&mut self, f: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
+        let Some(raw) = self.0.detect(id, f) else {
+            return Ok(None);
+        };
+        let rect = self
+            .0
+            .action_rect(id, raw)
+            .ok_or_else(|| problem(format!("empty action rect: {id}")))?;
+        Ok(Some(Detection {
+            rect,
+            requires_ad_free: self.0.requires_ad_free(id),
+        }))
+    }
+}
+#[derive(Default)]
+struct Recorder(Option<Action>);
+impl ActionExecutor for Recorder {
+    fn execute(&mut self, a: Action, _config: &AppConfig) -> Result<()> {
+        assert!(
+            self.0.replace(a).is_none(),
+            "two inputs for one observation"
+        );
+        Ok(())
+    }
+}
+fn isolated() -> AppConfig {
+    let mut c = AppConfig::default();
+    c.features.auto_upgrade = false;
+    c.features.auto_collect_dishes = false;
+    c.features.auto_recipe_upgrade = false;
+    c.features.auto_daily_tasks = false;
+    c.features.auto_random_events = false;
+    c.tasks.achievement = false;
+    c.tasks.daily_mission = false;
+    c.tasks.mail_or_gift = false;
+    c.random_events.hot_air_balloon = false;
+    c.random_events.camera_mission = false;
+    c.random_events.recipe_bubble = false;
+    c
+}
+struct Flow<'a> {
+    corpus: &'a mut Corpus,
+    engine: AutomationEngine,
+    origin: Instant,
+    c: AppConfig,
+}
+impl<'a> Flow<'a> {
+    fn new(corpus: &'a mut Corpus) -> Self {
+        Self {
+            corpus,
+            engine: AutomationEngine::new(),
+            origin: Instant::now(),
+            c: isolated(),
+        }
+    }
+    fn tick(&mut self, n: u8, ms: u64) -> Result<Option<Action>> {
+        let (f, cache) = self.corpus.select(n)?;
+        let mut sink = Recorder::default();
+        let a = self.engine.step(
+            &self.c,
+            f,
+            &mut RealDetector(cache),
+            &mut sink,
+            self.origin + Duration::from_millis(ms),
+        )?;
+        assert_eq!(sink.0, a, "client{n} @ {ms}ms");
+        if let Some(act) = a {
+            let r = act.bounds;
+            assert!(
+                r.width > 0
+                    && r.height > 0
+                    && r.x + r.width <= f.width
+                    && r.y + r.height <= f.height
+            );
+            assert!(
+                inside((r.x, r.y, r.x + r.width, r.y + r.height), act.x, act.y),
+                "sample escapes target: {act:?}"
+            );
+        }
+        Ok(a)
+    }
+    fn reject(&mut self, n: u8, ms: u64, id: &str) -> Result<()> {
+        struct Blocked(Option<Action>);
+        impl ActionExecutor for Blocked {
+            fn execute(&mut self, a: Action, _config: &AppConfig) -> Result<()> {
+                assert!(self.0.replace(a).is_none());
+                Err(problem("simulated pointer guard rejection"))
+            }
+        }
+        let (f, cache) = self.corpus.select(n)?;
+        let mut blocked = Blocked(None);
+        let result = self.engine.step(
+            &self.c,
+            f,
+            &mut RealDetector(cache),
+            &mut blocked,
+            self.origin + Duration::from_millis(ms),
+        );
+        assert!(result.is_err(), "pointer guard failure was swallowed");
+        assert_eq!(
+            blocked.0.map(|a| a.id),
+            Some(id),
+            "incorrect attempted action"
+        );
+        Ok(())
+    }
+    fn action(&mut self, n: u8, ms: u64) -> Result<Action> {
+        self.tick(n, ms)?
+            .ok_or_else(|| problem(format!("expected input on client{n} at {ms}ms, got None")))
+    }
+    fn click(&mut self, n: u8, ms: u64, id: &str) -> Result<Action> {
+        let a = self.action(n, ms)?;
+        assert_eq!(
+            (a.kind, a.id),
+            (ActionKind::Click, id),
+            "client{n} @ {ms}ms"
+        );
+        if let Some(l) = LABELS.iter().find(|l| l.id == id)
+            && id != "collect_dishes"
+        {
+            assert!(
+                inside(area(n, l), a.x, a.y + TOP),
+                "client{n}: {a:?} outside {:?}",
+                l.area
+            );
+        }
+        Ok(a)
+    }
+    fn backdrop(&mut self, n: u8, ms: u64) -> Result<()> {
+        let a = self.action(n, ms)?;
+        assert_eq!(
+            a.kind,
+            ActionKind::ClickBackdrop,
+            "client{n} unexpectedly pressed {}",
+            a.id
+        );
+        if n == 26 {
+            assert_eq!(
+                a.id, "share_success",
+                "success toast takes precedence over still-visible preview"
+            );
+        }
+        let f = self
+            .corpus
+            .frames
+            .get(&n)
+            .ok_or_else(|| problem("missing panel"))?;
+        assert!(
+            backdrops(f)[..if matches!(n, 25 | 26) { 2 } else { 4 }].contains(&a.bounds),
+            "client{n}: unsafe dismissal rectangle: {a:?}"
+        );
+        assert!(a.hold_ms.is_none());
+        Ok(())
+    }
+    fn idle(&mut self, n: u8, ms: u64) -> Result<()> {
+        assert_eq!(self.tick(n, ms)?, None, "client{n} @ {ms}ms");
+        Ok(())
+    }
+}
+
+// Replay an in-memory derivative through the same recognizer and actual decision
+// logic. Keeping fixtures local avoids contaminating the 28 pristine source frames.
+fn observe(
+    engine: &mut AutomationEngine,
+    c: &AppConfig,
+    f: &FrameBuffer,
+    cache: &TemplateCache,
+    now: Instant,
+) -> Result<Option<Action>> {
+    let mut sink = Recorder::default();
+    let result = engine.step(c, f, &mut RealDetector(cache), &mut sink, now)?;
+    assert_eq!(result, sink.0);
+    Ok(result)
+}
+
+#[test]
+fn mailbox_varied_contents_and_immediate_close_after_claim() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let (f, cache) = corpus.select(17)?;
+    let tab = cache
+        .detect("mail_marker", f)
+        .ok_or_else(|| problem("no mailbox tab"))?;
+    let mut c = isolated();
+    c.features.auto_daily_tasks = true;
+    c.tasks.mail_or_gift = true;
+    let mut engine = AutomationEngine::new();
+    let now = Instant::now();
+    let i = (f.width * (550 - TOP) + 140) as usize * 4;
+    let paper = [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]];
+    // client17 has two rows. Remove only the second; a claim is still possible.
+    let mut mail = fixture(f);
+    paint(
+        &mut mail,
+        Rect {
+            x: 86,
+            y: 381 - TOP,
+            width: 351,
+            height: 98,
+        },
+        paper,
+    );
+    assert!(mail.refresh_gray());
+    assert_eq!(cache.detect("mail_marker", &mail), Some(tab));
+    let a = observe(&mut engine, &c, &mail, cache, now)?
+        .ok_or_else(|| problem("no claim on one row"))?;
+    assert_eq!((a.id, a.kind), ("mail_claim_all", ActionKind::Click));
+    // No rows, no claim button. Tab artwork is unchanged, just as on a count change.
+    paint(
+        &mut mail,
+        Rect {
+            x: 85,
+            y: 290 - TOP,
+            width: 352,
+            height: 485,
+        },
+        paper,
+    );
+    assert!(mail.refresh_gray());
+    assert_eq!(cache.detect("mail_marker", &mail), Some(tab));
+    assert!(cache.detect("mail_claim_all", &mail).is_none());
+    let close = observe(
+        &mut engine,
+        &c,
+        &mail,
+        cache,
+        now + Duration::from_millis(1),
+    )?
+    .ok_or_else(|| problem("empty mailbox stuck in retry cooldown"))?;
+    assert_eq!(
+        (close.id, close.kind),
+        ("mail_marker", ActionKind::ClickBackdrop)
+    );
+    assert!(backdrops(&mail).contains(&close.bounds));
+    Ok(())
+}
+
+#[test]
+fn real_panels_select_first_safe_zone_and_photos_never_use_lower_zones() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let c = isolated(); // mail feature off: the proper mailbox action is dismissal.
+    let now = Instant::now();
+    for (n, id, allowed) in [
+        (17, "mail_marker", 4),
+        (25, "camera_preview", 2),
+        (26, "share_success", 2),
+    ] {
+        let (f, cache) = corpus.select(n)?;
+        let regions = backdrops(f);
+        for first_dark in 0..=allowed {
+            let mut edited = fixture(f);
+            for (i, &r) in regions.iter().enumerate() {
+                paint(
+                    &mut edited,
+                    r,
+                    if i < first_dark { [255; 3] } else { [40; 3] },
+                );
+            }
+            assert!(edited.refresh_gray());
+            assert!(
+                cache.detect(id, &edited).is_some(),
+                "fixture destroyed {id}"
+            );
+            let a = observe(&mut AutomationEngine::new(), &c, &edited, cache, now)?;
+            if first_dark == allowed {
+                assert_eq!(
+                    a, None,
+                    "client{n}: no safe zone; do not click another UI element"
+                );
+            } else {
+                let close =
+                    a.ok_or_else(|| problem(format!("client{n}: dark zone {first_dark} ignored")))?;
+                assert_eq!(
+                    (close.id, close.kind, close.bounds),
+                    (id, ActionKind::ClickBackdrop, regions[first_dark])
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn panel_flows(corpus: &mut Corpus) -> Result<()> {
+    for n in [1, 14, 15, 16, 25, 26] {
+        Flow::new(corpus).backdrop(n, 0)?;
+    }
+    let mut camera = Flow::new(corpus);
+    camera.c.features.auto_random_events = true;
+    camera.idle(28, 0)?;
+    camera.c.random_events.camera_mission = true;
+    camera.idle(5, 500)?;
+    camera.idle(7, 1000)?;
+    camera.click(28, 2000, "camera_mission")?;
+    camera.click(24, 3400, "camera_shutter")?;
+    camera.idle(24, 5000)?; // no second shutter click during the transition
+    camera.backdrop(25, 6100)?;
+    camera.backdrop(26, 8500)?;
+
+    let mut daily = Flow::new(corpus);
+    daily.c.features.auto_daily_tasks = true;
+    daily.c.tasks.daily_mission = true;
+    daily.c.tasks.achievement = true;
+    daily.click(2, 0, "daily_mission")?;
+    daily.click(20, 1100, "task_claim")?;
+    daily.click(20, 2600, "task_claim")?;
+    daily.click(21, 4600, "achievement_tab")?;
+    daily.click(22, 6300, "task_claim")?;
+    daily.backdrop(23, 8100)?;
+    daily.c.tasks.achievement = false;
+    daily.backdrop(21, 10500)?;
+
+    let mut recipe = Flow::new(corpus);
+    recipe.idle(2, 0)?;
+    recipe.c.features.auto_recipe_upgrade = true;
+    recipe.click(2, 2000, "recipe_book")?;
+    let hold = recipe.click(18, 3500, "recipe_upgrade_btn")?.hold_ms;
+    assert!(hold.is_some_and(|t| {
+        (recipe.c.upgrade.long_press_min_ms..=recipe.c.upgrade.long_press_max_ms).contains(&t)
+    }));
+    recipe.backdrop(19, 5500)?;
+    let mut mail = Flow::new(corpus);
+    mail.c.features.auto_daily_tasks = true;
+    mail.idle(28, 0)?;
+    mail.c.tasks.mail_or_gift = true;
+    mail.reject(28, 999, "mail_banner")?; // should not consume the HUD cooldown
+    mail.click(28, 1000, "mail_banner")?;
+    mail.reject(17, 2499, "mail_claim_all")?;
+    mail.click(17, 2500, "mail_claim_all")?;
+    mail.idle(17, 3999)?;
+    mail.click(17, 4000, "mail_claim_all")?;
+    mail.idle(17, 5499)?;
+    mail.click(17, 5500, "mail_claim_all")?;
+    mail.reject(17, 7099, "mail_marker")?;
+    mail.backdrop(17, 7100)?; // still-visible button: exactly three successful attempts
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Event {
+    Frog,
+    Butterfly,
+    Snail,
+    Jar,
+    Offline,
+}
+impl Event {
+    fn enable(self, c: &mut AppConfig, enabled: bool) {
+        match self {
+            Self::Frog => c.random_events.frog_prince = enabled,
+            Self::Butterfly => c.random_events.butterfly = enabled,
+            Self::Snail => c.random_events.event_snail = enabled,
+            Self::Jar => c.random_events.jar_fairy = enabled,
+            Self::Offline => c.random_events.offline_reward = enabled,
+        }
+    }
+}
+fn reward_flows(corpus: &mut Corpus) -> Result<()> {
+    for (event, n) in [
+        (Event::Frog, 8),
+        (Event::Butterfly, 10),
+        (Event::Offline, 11),
+        (Event::Jar, 12),
+        (Event::Snail, 29),
+    ] {
+        for (pass, on) in [(false, true), (true, false), (true, true)] {
+            let mut run = Flow::new(corpus);
+            run.c.features.auto_random_events = true;
+            run.c.privileges.ad_free_pass = pass;
+            // An unrelated enabled reward must not authorize this modal. Keep the
+            // HUD-only jar case isolated; other HUD actions would be legitimate there.
+            if !on && n != 12 {
+                run.c.random_events.butterfly = true;
+                run.c.random_events.frog_prince = true;
+            }
+            event.enable(&mut run.c, on);
+            if pass && on {
+                let a = run.action(n, 0)?;
+                assert_eq!(a.kind, ActionKind::Click);
+                assert!(
+                    a.id == "claim_reward" || (n == 12 && a.id == "jar_claim_reward"),
+                    "client{n}: {a:?}"
+                );
+                let box_px = match n {
+                    11 => (192, 612, 330, 674),
+                    12 => (225, 641, 363, 698),
+                    _ => (193, 546, 328, 609),
+                };
+                let r = a.bounds;
+                assert!(
+                    inside(box_px, r.x, r.y + TOP)
+                        && inside(box_px, r.x + r.width - 1, r.y + r.height - 1 + TOP),
+                    "client{n} action not wholly on green button: {r:?}"
+                );
+            } else if n == 12 {
+                run.idle(n, 0)?;
+            } else {
+                run.backdrop(n, 0)?;
+            }
+        }
+    }
+    for (event, id, start, located, entity, popup) in [
+        (Event::Frog, "frog_prince", 6, 7, "frog_entity", 8),
+        (Event::Butterfly, "butterfly", 5, 28, "butterfly_entity", 10),
+        (Event::Snail, "event_snail", 2, 28, "snail_entity", 29),
+    ] {
+        let mut run = Flow::new(corpus);
+        run.c.features.auto_random_events = true;
+        event.enable(&mut run.c, true);
+        run.idle(start, 0)?;
+        run.c.privileges.ad_free_pass = true;
+        run.click(start, 1000, id)?;
+        run.idle(located, 1899)?;
+        let (f, cache) = run.corpus.select(located)?;
+        let body = cache
+            .detect(entity, f)
+            .and_then(|r| cache.action_rect(entity, r))
+            .ok_or_else(|| problem(format!("missing {entity} on client{located}")))?;
+        let a = run.action(located, 1900)?;
+        assert_eq!(
+            (a.kind, a.bounds),
+            (ActionKind::Click, body),
+            "{entity}: a fallback region is not a hit on the located entity"
+        );
+        // A bubble-inclusive recognition crop can have its center in empty grass.
+        // The actual click target must instead center on the pictured creature.
+        let body_pixels = match event {
+            Event::Frog => (254, 504, 269, 525),
+            Event::Snail => (243, 501, 281, 531),
+            Event::Butterfly => (243, 429, 273, 442),
+            Event::Offline | Event::Jar => return Err(problem("not a scene entity")),
+        };
+        let (x, y) = center(a.bounds);
+        assert!(
+            inside(body_pixels, x, y),
+            "{entity} click center ({x},{y}) off creature"
+        );
+        assert!(
+            inside(body_pixels, a.x, a.y + TOP),
+            "{entity} tap on bubble/grass: {a:?}"
+        );
+        run.click(popup, 1901, "claim_reward")?; // no waiting for entry cooldown or the next pan
+
+        // Same entry, but no target in view. Don't keep tapping the same spot.
+        let mut blind = Flow::new(run.corpus);
+        blind.c.features.auto_random_events = true;
+        event.enable(&mut blind.c, true);
+        blind.c.privileges.ad_free_pass = true;
+        blind.click(start, 0, id)?;
+        let (frame, cache) = blind.corpus.select(start)?;
+        assert!(cache.detect(entity, frame).is_none());
+        let y = if matches!(event, Event::Butterfly) {
+            [40, 48, 54]
+        } else {
+            [48, 42, 54]
+        };
+        let hotspots = y.map(|y| percent_rect(frame, 46, y, 8, 6));
+        for (t, zone) in [900, 1800, 2700].into_iter().zip(hotspots) {
+            blind.idle(start, t - 1)?;
+            let a = blind.action(start, t)?;
+            assert_eq!(
+                (a.kind, a.bounds),
+                (ActionKind::Click, zone),
+                "{id} @ {t}ms"
+            );
+        }
+        blind.idle(start, 3600)?;
+        blind.idle(start, 9999)?;
+    }
+    // Reward observed during camera settling preempts the pending center tap;
+    // revoking the pass between those frames must take effect immediately.
+    let mut revoked = Flow::new(corpus);
+    revoked.c.features.auto_random_events = true;
+    revoked.c.random_events.frog_prince = true;
+    revoked.c.privileges.ad_free_pass = true;
+    revoked.click(7, 0, "frog_prince")?;
+    revoked.c.privileges.ad_free_pass = false;
+    revoked.backdrop(8, 300)?;
+    let mut timeout = Flow::new(corpus);
+    timeout.c.features.auto_random_events = true;
+    timeout.c.random_events.frog_prince = true;
+    timeout.c.privileges.ad_free_pass = true;
+    timeout.click(7, 0, "frog_prince")?;
+    timeout.c.features.auto_collect_dishes = true;
+    // After prolonged loss of the event, resume normal HUD work, not a stale center tap.
+    timeout.idle(13, 899)?;
+    // Still following after 9.999 seconds, even though other HUD work is enabled.
+    assert_eq!(timeout.action(13, 9999)?.id, "event_center");
+    // The late attempt must not reset the ten-second deadline.
+    timeout.click(13, 10_000, "collect_dishes")?;
+    Ok(())
+}
+#[test]
+fn real_corpus_action_replays_never_send_input() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    panel_flows(&mut corpus)?;
+    reward_flows(&mut corpus)?;
+    let mut balloon = Flow::new(&mut corpus);
+    balloon.c.features.auto_random_events = true;
+    balloon.c.random_events.hot_air_balloon = true;
+    // Jar and balloon coexist. No pass: don't press the green x20 or a nonexistent backdrop.
+    let a = balloon.action(12, 0)?;
+    assert_eq!(a.id, "hot_air_balloon");
+    assert!(matches!(a.kind, ActionKind::Burst(3..=5)));
+    assert!(inside((58, 55, 450, 361), a.x, a.y + TOP));
+    let mut bubble = Flow::new(&mut corpus);
+    bubble.c.features.auto_random_events = true;
+    bubble.idle(5, 0)?;
+    bubble.c.random_events.recipe_bubble = true;
+    let a = bubble.click(5, 1000, "recipe_bubble")?;
+    assert!(on_bubble(5, a.x, a.y + TOP));
+    let mut dishes = Flow::new(&mut corpus);
+    dishes.c.features.auto_collect_dishes = true;
+    for (n, t) in [(2, 0), (5, 1100), (28, 2200)] {
+        let a = dishes.click(n, t, "collect_dishes")?;
+        assert!(
+            (917..=960).contains(&(a.y + TOP)),
+            "dish input landed at the price: {a:?}"
+        );
+    }
+    let mut upgrade = Flow::new(&mut corpus);
+    upgrade.c.features.auto_upgrade = true;
+    upgrade.click(2, 0, "upgrade")?;
+    upgrade.idle(13, 3000)?;
+    upgrade.click(28, 6000, "upgrade")?;
+    Ok(())
+}
+
+// Real frames and the shipping detector all the way to the dispatch boundary. The
+// only test double here is the OS input sink; a missing action is not a success.
+#[test]
+fn reported_live_pages_route_to_the_correct_control_at_each_scale() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    for &(n, name) in OPTIONAL {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        for pct in [100, 80, 120, 125] {
+            let resized;
+            let f = if pct == 100 {
+                original
+            } else {
+                resized = scaled(original, pct)?;
+                &resized
+            };
+            corpus.cache.prepare(f.width, f.height)?;
+            for (pass, event_on) in [(false, true), (true, true), (true, false)] {
+                let mut c = AppConfig::default();
+                c.privileges.ad_free_pass = pass;
+                c.features.auto_random_events = true;
+                c.features.auto_daily_tasks = true;
+                c.tasks.mail_or_gift = true;
+                c.random_events.cat_feed = event_on;
+                c.random_events.event_snail = event_on;
+                c.random_events.butterfly = event_on;
+                let mut engine = AutomationEngine::new();
+                let start = Instant::now();
+                let mut tick = |ms| {
+                    observe(
+                        &mut engine,
+                        &c,
+                        f,
+                        &corpus.cache,
+                        start + Duration::from_millis(ms),
+                    )
+                };
+                let action = tick(0)?;
+                let ctx = format!("{name} @ {pct}% pass={pass} event_on={event_on}");
+                if n == PLAY {
+                    assert_eq!(action, None, "{ctx}: never touch a toy or its backdrop");
+                    assert_eq!(tick(12_000)?, None, "{ctx}: still waiting for the user");
+                    continue;
+                }
+                if n == FEED && !event_on {
+                    assert_eq!(
+                        action, None,
+                        "{ctx}: disabled feeding must not click either choice"
+                    );
+                    continue;
+                }
+                let a = action.ok_or_else(|| problem(format!("{ctx}: no action")))?;
+                if matches!(n, SNAIL | BUTTERFLY) && (!pass || !event_on) {
+                    assert_eq!(
+                        a.kind,
+                        ActionKind::ClickBackdrop,
+                        "{ctx}: reward without permission"
+                    );
+                    assert!(backdrops(f).contains(&a.bounds), "{ctx}: {a:?}");
+                    continue;
+                }
+                let id = match n {
+                    MAIL => "mail_claim_all",
+                    FEED if pass => "cat_feed_x2",
+                    FEED => "cat_feed_normal",
+                    SNAIL | BUTTERFLY => "claim_reward",
+                    _ => return Err(problem("unannotated optional live page")),
+                };
+                let l = LABELS
+                    .iter()
+                    .find(|l| l.id == id)
+                    .ok_or_else(|| problem("missing action label"))?;
+                let expected_area = area(n, l);
+                let check = |a: Action| {
+                    assert_eq!((a.kind, a.id), (ActionKind::Click, id), "{ctx}");
+                    let (x, y) = original_point(a.x, a.y, f, original);
+                    assert!(
+                        inside(expected_area, x, y),
+                        "{ctx}: tap ({x},{y}) outside {expected_area:?}"
+                    );
+                };
+                check(a);
+                if id == "claim_reward" {
+                    for t in [1500, 3000] {
+                        assert_eq!(tick(t - 1)?, None, "{ctx}: retried or dismissed too soon");
+                        check(
+                            tick(t)?.ok_or_else(|| problem(format!("{ctx}: no retry at {t}ms")))?,
+                        );
+                    }
+                    assert!(
+                        tick(4500)?.is_none_or(|a| a.kind == ActionKind::ClickBackdrop),
+                        "{ctx}: fourth reward click"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn owner_waits_during_reward_button_fade_in() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let (f, cache) = corpus.select(8)?;
+    let mut fade = fixture(f);
+    // Remove the reward button only; keep the original frog panel and marker.
+    paint(
+        &mut fade,
+        Rect {
+            x: 193,
+            y: 546 - TOP,
+            width: 135,
+            height: 63,
+        },
+        [232, 224, 207],
+    );
+    assert!(fade.refresh_gray());
+    assert!(cache.detect("frog_reward_marker", &fade).is_some());
+    assert!(cache.detect("claim_reward", &fade).is_none());
+    let mut c = isolated();
+    c.features.auto_random_events = true;
+    c.random_events.frog_prince = true;
+    c.privileges.ad_free_pass = true;
+    let start = Instant::now();
+    let mut engine = AutomationEngine::new();
+    for ms in [0, 1499] {
+        assert_eq!(
+            observe(
+                &mut engine,
+                &c,
+                &fade,
+                cache,
+                start + Duration::from_millis(ms)
+            )?,
+            None,
+            "premature dismissal at {ms} ms"
+        );
+    }
+    let a = observe(
+        &mut engine,
+        &c,
+        f,
+        cache,
+        start + Duration::from_millis(1500),
+    )?
+    .ok_or_else(|| problem("missed the button after fade-in"))?;
+    assert_eq!((a.kind, a.id), (ActionKind::Click, "claim_reward"));
+    Ok(())
+}
+
+#[test]
+fn private_corpus_is_not_required_in_a_clean_checkout() -> Result<()> {
+    let checkout = tempfile::tempdir()?;
+    assert!(load_frames(checkout.path())?.is_none());
+    Ok(())
+}
+
+#[test]
+fn manual_play_transitions_to_safe_feeding_without_reset() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let (Some(play), Some(feed)) = (corpus.frames.get(&PLAY), corpus.frames.get(&FEED)) else {
+        return Ok(());
+    };
+    corpus.cache.prepare(feed.width, feed.height)?;
+    let mut c = AppConfig::default();
+    c.features.auto_random_events = true;
+    c.random_events.cat_feed = true;
+    for pass in [false, true] {
+        c.privileges.ad_free_pass = pass;
+        let mut engine = AutomationEngine::new();
+        let start = Instant::now();
+        assert_eq!(observe(&mut engine, &c, play, &corpus.cache, start)?, None);
+        let a = observe(
+            &mut engine,
+            &c,
+            feed,
+            &corpus.cache,
+            start + Duration::from_secs(2),
+        )?
+        .ok_or_else(|| problem("feed page not acquired after manual play"))?;
+        assert_eq!(
+            (a.kind, a.id),
+            (
+                ActionKind::Click,
+                if pass {
+                    "cat_feed_x2"
+                } else {
+                    "cat_feed_normal"
+                }
+            )
+        );
+    }
+    Ok(())
+}

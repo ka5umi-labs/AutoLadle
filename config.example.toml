@@ -1,0 +1,70 @@
+# AutoLadle 用户配置。请从项目根目录启动；相对路径以工作目录为准。
+[privileges]
+# 仅在游戏账号确实具有免广告权益时开启。本项不会授予游戏权限。
+ad_free_pass = false
+
+[features]
+auto_upgrade = true
+auto_recipe_upgrade = true
+auto_collect_dishes = true
+auto_daily_tasks = true
+auto_random_events = true
+auto_popup_recovery = true
+
+[upgrade]
+# Click：单击；LongPress：在下列区间内长按。
+mode = "LongPress"
+long_press_min_ms = 450
+long_press_max_ms = 900
+cooldown_ms = 1600
+
+[tasks]
+daily_mission = true
+achievement = true
+mail_or_gift = true
+
+[random_events]
+hot_air_balloon = true
+camera_mission = true
+recipe_bubble = true
+# 喂食页：启用时有免广点绿色双倍，无免广只点青绿色免费喂食。关闭后停在此页。
+cat_feed = true
+# 下列项目同时要求 ad_free_pass；只声明账号实际已有的权益。
+butterfly = false
+event_snail = false
+offline_reward = false
+frog_prince = false
+jar_fairy = false
+double_reward = false
+
+[anti_detect]
+# 单位除显式标注 secs 的字段外均为毫秒。边距为框宽/高的比例。
+scan_interval_min_ms = 800
+scan_interval_max_ms = 1500
+click_inner_margin_ratio = 0.18
+smooth_move = true
+smooth_move_steps = 5
+micro_break_enabled = true
+micro_break_interval_secs = 300
+micro_break_min_ms = 2200
+micro_break_max_ms = 5500
+
+[window]
+process_name = "WeChatAppEx"
+title_keyword = "猫咪和汤"
+# class_filter = "实际 inspect 输出的类名"
+require_foreground = true
+auto_resize = false
+target_client_width = 720
+target_client_height = 1280
+
+[hotkeys]
+# 可用 F1..F12，并可加 Ctrl、Alt、Shift；三个绑定不得重复。
+toggle_pause = "F8"
+safe_exit = "F9"
+quick_capture = "F10"
+
+[templates]
+manifest_path = "assets/templates/manifest.toml"
+override_dir = "assets/templates_override"
+calibration_enabled = true

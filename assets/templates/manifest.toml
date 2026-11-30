@@ -1,0 +1,368 @@
+# 基准为剥离微信白色标题栏后的游戏画布，不是整个 HWND 客户区。
+base_width = 522
+base_height = 930
+
+
+# client28.png: raw client (x,y,w,h) = 59,812,20,19
+[[templates]]
+id = "upgrade"
+file = "upgrade.png"
+threshold = 0.83
+requires_ad_free = false
+roi = { anchor = "BottomLeft", x = 0.0881226054, y = 0.1473118280, width = 0.0862068966, height = 0.0580645161 }
+min_saturation = 0.07
+
+# client28.png: raw client (x,y,w,h) = 20,969,12,12
+[[templates]]
+id = "collect_dishes"
+file = "collect_dishes.png"
+threshold = 0.86
+requires_ad_free = false
+roi = { anchor = "BottomCenter", x = 0.0000000000, y = 0.0000000000, width = 0.9846743295, height = 0.0247311828 }
+min_saturation = 0.46
+variants = ["collect_dishes_521.png"]
+click_offset_x = 17
+click_offset_y = -33
+
+# client28.png: raw client (x,y,w,h) = 469,179,24,20
+[[templates]]
+id = "daily_mission"
+file = "daily_mission.png"
+threshold = 0.90
+requires_ad_free = false
+roi = { anchor = "TopRight", x = 0.0191570881, y = 0.1161290323, width = 0.1130268199, height = 0.0537634409 }
+red_dot = { x = 25, y = -5, radius = 3 }
+
+# client28.png: raw client (x,y,w,h) = 469,641,26,17
+[[templates]]
+id = "camera_mission"
+file = "camera_mission.png"
+threshold = 0.90
+requires_ad_free = false
+roi = { anchor = "BottomRight", x = 0.0229885057, y = 0.3290322581, width = 0.1111111111, height = 0.0612903226 }
+red_dot = { x = 28, y = -6, radius = 3 }
+
+# client28.png: raw client (x,y,w,h) = 392,841,26,29
+[[templates]]
+id = "recipe_book"
+file = "recipe_book.png"
+threshold = 0.91
+requires_ad_free = false
+roi = { anchor = "BottomRight", x = 0.1455938697, y = 0.0978494624, width = 0.1379310345, height = 0.0827956989 }
+red_dot = { x = 29, y = 1, radius = 3 }
+
+# client28.png: raw client (x,y,w,h) = 242,198,40,32
+[[templates]]
+id = "mail_banner"
+file = "mail_banner.png"
+threshold = 0.90
+requires_ad_free = false
+roi = { anchor = "TopCenter", x = 0.0000000000, y = 0.1268817204, width = 0.1532567050, height = 0.0849462366 }
+min_saturation = 0.07
+
+# client7.png: raw client (x,y,w,h) = 29,360,23,25
+[[templates]]
+id = "frog_prince"
+file = "frog_prince.png"
+threshold = 0.88
+requires_ad_free = true
+roi = { anchor = "TopLeft", x = 0.0191570881, y = 0.2956989247, width = 0.1187739464, height = 0.1569892473 }
+min_saturation = 0.18
+
+# client28.png: raw client (x,y,w,h) = 25,419,29,24
+[[templates]]
+id = "butterfly"
+file = "butterfly.png"
+threshold = 0.89
+requires_ad_free = true
+roi = { anchor = "TopLeft", x = 0.0191570881, y = 0.2946236559, width = 0.1187739464, height = 0.1774193548 }
+min_saturation = 0.33
+
+# client28.png: raw client (x,y,w,h) = 25,363,31,21
+[[templates]]
+id = "event_snail"
+file = "event_snail.png"
+threshold = 0.89
+requires_ad_free = true
+roi = { anchor = "TopLeft", x = 0.0191570881, y = 0.2935483871, width = 0.1226053640, height = 0.1634408602 }
+min_saturation = 0.16
+
+# client12.png: raw client (x,y,w,h) = 246,474,75,38
+[[templates]]
+id = "jar_fairy"
+file = "jar_fairy.png"
+threshold = 0.92
+requires_ad_free = true
+roi = { anchor = "Center", x = -0.0019157088, y = -0.0080645161, width = 0.7854406130, height = 0.4311827957 }
+min_saturation = 0.12
+
+# client12.png: raw client (x,y,w,h) = 110,239,65,39
+[[templates]]
+id = "hot_air_balloon"
+file = "hot_air_balloon.png"
+threshold = 0.92
+requires_ad_free = false
+roi = { anchor = "FullNormalized", x = 0.0000000000, y = 0.0408602151, width = 1.0000000000, height = 0.7182795699 }
+min_saturation = 0.30
+
+# client5.png: raw client (x,y,w,h) = 99,311,38,27
+[[templates]]
+id = "recipe_bubble"
+file = "recipe_bubble.png"
+threshold = 0.84
+requires_ad_free = false
+roi = { anchor = "FullNormalized", x = 0.0000000000, y = 0.1182795699, width = 1.0000000000, height = 0.7526881720 }
+min_saturation = 0.07
+
+
+# 商店固定双页签；不使用被猫遮挡的标题或商品价格。
+# client14.png; canvas crop x=57, y=171, w=157, h=28
+[[templates]]
+id = "store_marker"
+file = "store_marker.png"
+threshold = 0.89
+roi = { anchor = "Center", x = -0.23563218, y = -0.30161290, width = 0.37547893, height = 0.07419355 }
+
+# 固定「画质 / 用户中心」页签。
+# client16.png; canvas crop x=242, y=201, w=156, h=28
+[[templates]]
+id = "settings_marker"
+file = "settings_marker.png"
+threshold = 0.93
+roi = { anchor = "Center", x = 0.11015326, y = -0.26881720, width = 0.36973180, height = 0.08387097 }
+
+# 「前往活动」仅用于关闭，禁止点击匹配框。
+# client.png; canvas crop x=214, y=795, w=96, h=33
+[[templates]]
+id = "event_popup_marker"
+file = "event_popup_marker.png"
+threshold = 0.78
+roi = { anchor = "Center", x = -0.00095785, y = 0.36935484, width = 0.31609195, height = 0.07849462 }
+
+# 分享成功提示；必须早于照片预览处理。
+# client26.png; canvas crop x=225, y=452, w=76, h=26
+[[templates]]
+id = "share_success"
+file = "share_success.png"
+threshold = 0.9
+roi = { anchor = "Center", x = 0.00383142, y = -0.00215054, width = 0.25670498, height = 0.07311828 }
+
+# 底部下载符号，只作页面证据，禁止点下载或分享。
+# client25.png; canvas crop x=58, y=858, w=40, h=41
+[[templates]]
+id = "camera_preview"
+file = "camera_preview.png"
+threshold = 0.93
+roi = { anchor = "BottomCenter", x = -0.35153257, y = 0.01505376, width = 0.15900383, height = 0.08172043 }
+
+# 快门上部圆弧；动作下移至按钮内部。
+# client24.png; canvas crop x=240, y=711, w=42, h=24
+[[templates]]
+id = "camera_shutter"
+file = "camera_shutter.png"
+threshold = 0.9
+roi = { anchor = "BottomCenter", x = 0.00287356, y = 0.17849462, width = 0.21264368, height = 0.08817204 }
+click_offset_y = 24
+
+# 激活的「每日任务」带白色文字描边；与未选页签分开。
+# client20.png; canvas crop x=120, y=173, w=86, h=40
+[[templates]]
+id = "task_marker"
+file = "task_marker.png"
+threshold = 0.9
+roi = { anchor = "Center", x = -0.18678161, y = -0.29462366, width = 0.25478927, height = 0.08172043 }
+
+# 激活的「成就」带白色文字描边。
+# client22.png; canvas crop x=335, y=174, w=52, h=40
+[[templates]]
+id = "achievement_marker"
+file = "achievement_marker.png"
+threshold = 0.9
+roi = { anchor = "Center", x = 0.19731801, y = -0.29462366, width = 0.18390805, height = 0.08172043 }
+
+# 仅采青绿色「领取」字形，不含多变的奖励图标与数量。
+# client20.png; canvas crop x=385, y=322, w=44, h=22
+[[templates]]
+id = "task_claim"
+file = "task_claim.png"
+threshold = 0.875
+roi = { anchor = "Center", x = 0.28065134, y = 0.04193548, width = 0.16283525, height = 0.61720430 }
+min_saturation = 0.29
+
+# 未选中的成就页签 + 珊瑚红徽点；已选成就并非入口。
+# client20.png; canvas crop x=335, y=174, w=52, h=40
+[[templates]]
+id = "achievement_tab"
+file = "achievement_tab.png"
+threshold = 0.95
+roi = { anchor = "Center", x = 0.19731801, y = -0.29462366, width = 0.18390805, height = 0.08172043 }
+red_dot = { x = 87, y = -4, radius = 3 }
+click_offset_y = -10
+
+# 底部「推荐食谱研究」标题，不取动态等级。
+# client18.png; canvas crop x=193, y=695, w=137, h=29
+[[templates]]
+id = "recipe_marker"
+file = "recipe_marker.png"
+threshold = 0.84
+roi = { anchor = "Center", x = 0.00000000, y = 0.26075269, width = 0.37164751, height = 0.07419355 }
+
+# 底部青绿色推荐升级钮中的闪电，不含价格数字。
+# client18.png; canvas crop x=348, y=750, w=21, h=28
+[[templates]]
+id = "recipe_upgrade_btn"
+file = "recipe_upgrade_btn.png"
+threshold = 0.88
+roi = { anchor = "Center", x = 0.20114943, y = 0.32043011, width = 0.15708812, height = 0.07311828 }
+min_saturation = 0.28
+
+# 邮箱固定「已领取邮件」页签。
+# client17.png; canvas crop x=299, y=199, w=107, h=30
+[[templates]]
+id = "mail_marker"
+file = "mail_marker.png"
+threshold = 0.89
+roi = { anchor = "Center", x = 0.17911877, y = -0.27204301, width = 0.29693487, height = 0.07526882 }
+
+# 青绿色「一键领取」，不匹配单封邮件的领取钮。
+# client17.png; canvas crop x=215, y=673, w=100, h=34
+[[templates]]
+id = "mail_claim_all"
+file = "mail_claim_all.png"
+# 535x953 画布实测一键领取缩放后的 ZNCC 约 0.8013；仅在邮箱页识别且须通过色彩门控。
+threshold = 0.78
+roi = { anchor = "Center", x = 0.00000000, y = 0.23924731, width = 0.34482759, height = 0.08924731 }
+min_saturation = 0.22
+
+# 青蛙王子的礼物标题。
+# client8.png; canvas crop x=198, y=398, w=126, h=25
+[[templates]]
+id = "frog_reward_marker"
+file = "frog_reward_marker.png"
+threshold = 0.87
+roi = { anchor = "Center", x = -0.00095785, y = -0.05967742, width = 0.33524904, height = 0.07849462 }
+
+# 奖励栏的蝶形代币；不将通用「观看广告」文案当作蝴蝶。
+# client10.png; canvas crop x=240, y=442, w=24, h=26
+[[templates]]
+id = "butterfly_reward_marker"
+file = "butterfly_reward_marker.png"
+threshold = 0.86
+roi = { anchor = "Center", x = -0.01819923, y = -0.01290323, width = 0.13984674, height = 0.07096774 }
+min_saturation = 0.16
+
+# 离线收益固定双行说明，不含时长和收益数值。
+# client11.png; canvas crop x=192, y=304, w=137, h=44
+[[templates]]
+id = "offline_reward_marker"
+file = "offline_reward_marker.png"
+threshold = 0.88
+roi = { anchor = "Center", x = 0.00191571, y = -0.15000000, width = 0.36398467, height = 0.08924731 }
+
+# 南瓜幽灵蜗牛标题。
+# client29.png; canvas crop x=205, y=400, w=112, h=25
+[[templates]]
+id = "snail_reward_marker"
+file = "snail_reward_marker.png"
+threshold = 0.82
+roi = { anchor = "Center", x = -0.00095785, y = -0.05913978, width = 0.32758621, height = 0.08172043 }
+
+# 这是场景内的罐子精灵标题，不是遮罩弹窗。
+# client12.png; canvas crop x=207, y=555, w=175, h=32
+[[templates]]
+id = "jar_reward_marker"
+file = "jar_reward_marker.png"
+threshold = 0.9
+roi = { anchor = "Center", x = 0.01532567, y = 0.10483871, width = 0.73180077, height = 0.23118280 }
+
+# 场景奖励「获取奖励 x20」；须同时识别罐子标题。禁止点击遮罩。
+# client12.png; canvas crop x=241, y=591, w=106, h=26
+[[templates]]
+id = "jar_claim_reward"
+color_filter = "reward_green"
+file = "jar_claim_reward.png"
+threshold = 0.825
+roi = { anchor = "Center", x = 0.03065134, y = 0.15000000, width = 0.55172414, height = 0.18817204 }
+min_saturation = 0.18
+requires_ad_free = true
+
+# 公共奖励字形，独立场景变体适用于罐子；不得单凭此匹配授权领取。
+# client8.png; canvas crop x=219, y=511, w=62, h=23
+[[templates]]
+id = "claim_reward"
+# 535x953 source crop (226,580,59,22) is an alternate text/arrow phase; owner is still required.
+color_filter = "reward_green"
+file = "claim_reward.png"
+threshold = 0.78
+roi = { anchor = "Center", x = 0.00478927, y = 0.10752688, width = 0.39655172, height = 0.18279570 }
+min_saturation = 0.16
+requires_ad_free = true
+variants = ["claim_reward_arrows.png", "claim_reward_parchment.png", "jar_claim_reward.png"]
+
+# client7.png raw (x,y,w,h): context=(254,492,15,30), body=(254,504,15,18).
+# 气泡与身体用于定位；无气泡时匹配身体变体，两者仅点底部身体内部。
+[[templates]]
+id = "frog_entity"
+file = "frog_entity.png"
+variants = ["frog_entity_body.png"]
+threshold = 0.89
+requires_ad_free = true
+click_bottom_box = { width = 8, height = 7 }
+roi = { anchor = "Center", x = 0, y = 0, width = 0.56, height = 0.48 }
+
+# client28.png raw (x,y,w,h): context=(244,474,36,55), body=(244,503,36,26).
+# 气泡与身体用于定位；无气泡时匹配身体变体，两者仅点底部身体内部。
+[[templates]]
+id = "snail_entity"
+file = "snail_entity.png"
+variants = ["snail_entity_body.png"]
+threshold = 0.90
+requires_ad_free = true
+click_bottom_box = { width = 18, height = 10 }
+roi = { anchor = "Center", x = 0, y = 0, width = 0.56, height = 0.48 }
+
+# client28.png: raw client (x,y,w,h) = 244,430,15,11; canvas y = 375.
+# Left yellow butterfly with raised wings, not the cyan glow below.
+[[templates]]
+id = "butterfly_entity"
+file = "butterfly_entity.png"
+threshold = 0.92
+requires_ad_free = true
+roi = { anchor = "Center", x = 0, y = 0, width = 0.56, height = 0.48 }
+
+# client-1796020059541202100.png; raw client x=171, y=288, w=203, h=22 (535x1008).
+[[templates]]
+id = "cat_feed_marker"
+source_scale = 1.02473 # 535x953 artwork vs. 522x930 reference canvas
+file = "cat_feed_marker.png"
+threshold = 0.91
+roi = { anchor = "Center", x = 0.00934579, y = -0.24396642, width = 0.47289720, height = 0.06505771 }
+
+# client-1796020059541202100.png; raw client x=187, y=722, w=55, h=44 (535x1008).
+[[templates]]
+id = "cat_feed_x2"
+source_scale = 1.02473 # 535x953 artwork vs. 522x930 reference canvas
+file = "cat_feed_x2.png"
+threshold = 0.82
+roi = { anchor = "Center", x = -0.09906542, y = 0.22298006, width = 0.19626168, height = 0.08814271 }
+min_saturation = 0.16
+requires_ad_free = true
+color_filter = "reward_green"
+
+# client-1796020059541202100.png; raw client x=312, y=727, w=52, h=31 (535x1008).
+[[templates]]
+id = "cat_feed_normal"
+source_scale = 1.02473 # 535x953 artwork vs. 522x930 reference canvas
+file = "cat_feed_normal.png"
+color_filter = "free_teal"
+threshold = 0.88
+roi = { anchor = "Center", x = 0.13177570, y = 0.22140609, width = 0.19065421, height = 0.07450157 }
+min_saturation = 0.18
+
+# client-1796020040140477200.png; raw client x=164, y=683, w=208, h=29 (535x1008).
+[[templates]]
+id = "cat_play_marker"
+source_scale = 1.02473 # 535x953 artwork vs. 522x930 reference canvas
+file = "cat_play_marker.png"
+threshold = 0.86
+roi = { anchor = "Center", x = 0.00093458, y = 0.17418678, width = 0.48224299, height = 0.07240294 }

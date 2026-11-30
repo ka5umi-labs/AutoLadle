@@ -1,0 +1,11 @@
+{
+  "name": "codex-bridge",
+  "displayName": "Codex Bridge",
+  "version": "1.0.0",
+  "description": "Connects local Codex CLI as a full-access coding subagent in AutoLadle with Antigravity acting as foreman.",
+  "suggestedPrompts": [
+    "帮我规划并交给 Codex 实现一个新功能",
+    "检查 Codex 连接状态和版本",
+    "继续上一个 Codex 会话完成剩余修改"
+  ]
+}

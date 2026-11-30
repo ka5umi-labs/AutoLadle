@@ -1,0 +1,85 @@
+//! Projection from a reference client canvas into physical client pixels.
+use serde::Deserialize;
+
+/// Half-open client rectangle: right and bottom edges are excluded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub enum Anchor {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    BottomCenter,
+    TopCenter,
+    Center,
+    FullNormalized,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roi {
+    pub anchor: Anchor,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Roi {
+    pub(super) fn valid(self, bw: u32, bh: u32) -> bool {
+        let (x, y, w, h) = self.bounds(bw, bh, bw, bh);
+        w > 0.
+            && h > 0.
+            && x >= -1e-8
+            && y >= -1e-8
+            && x + w <= f64::from(bw) + 1e-8
+            && y + h <= f64::from(bh) + 1e-8
+    }
+
+    fn bounds(self, bw: u32, bh: u32, width: u32, height: u32) -> (f64, f64, f64, f64) {
+        let (cw, ch) = (f64::from(width), f64::from(height));
+        let scale = (cw / f64::from(bw)).min(ch / f64::from(bh));
+        let (ux, uy) = if matches!(self.anchor, Anchor::FullNormalized) {
+            (cw, ch)
+        } else {
+            (f64::from(bw) * scale, f64::from(bh) * scale)
+        };
+        let (dx, dy, w, h) = (self.x * ux, self.y * uy, self.width * ux, self.height * uy);
+        let x = match self.anchor {
+            Anchor::TopRight | Anchor::BottomRight => cw - dx - w,
+            Anchor::BottomCenter | Anchor::TopCenter | Anchor::Center => (cw - w) / 2. + dx,
+            _ => dx,
+        };
+        let y = match self.anchor {
+            Anchor::BottomLeft | Anchor::BottomRight | Anchor::BottomCenter => ch - dy - h,
+            Anchor::Center => (ch - h) / 2. + dy,
+            _ => dy,
+        };
+        (x, y, w, h)
+    }
+
+    /// Edge offsets point inward; centered offsets move the rectangle center right/down.
+    pub fn project(self, bw: u32, bh: u32, width: u32, height: u32) -> Option<Rect> {
+        if bw == 0 || bh == 0 || width == 0 || height == 0 || !self.valid(bw, bh) {
+            return None;
+        }
+        let (x, y, w, h) = self.bounds(bw, bh, width, height);
+        let lo_x = x.floor().clamp(0., f64::from(width)) as u32;
+        let lo_y = y.floor().clamp(0., f64::from(height)) as u32;
+        let hi_x = (x + w).ceil().clamp(0., f64::from(width)) as u32;
+        let hi_y = (y + h).ceil().clamp(0., f64::from(height)) as u32;
+        (hi_x > lo_x && hi_y > lo_y).then(|| Rect {
+            x: lo_x,
+            y: lo_y,
+            width: hi_x - lo_x,
+            height: hi_y - lo_y,
+        })
+    }
+}

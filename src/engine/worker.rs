@@ -1,0 +1,662 @@
+//! Single-owner worker: the only shared mutable data are interruption signals.
+use super::{
+    anti_detect::{ScanSchedule, sample_point},
+    state_machine::{
+        Action, ActionExecutor, ActionKind, AutomationEngine, Detection, VisionDetector,
+    },
+};
+use crate::{
+    config::{AppConfig, Hotkeys},
+    error::{AppError, Result},
+    platform::{
+        capture::FrameCapturer,
+        hotkey::{HotkeyAction, HotkeyThread},
+        input::{InputReceipt, Win32InputController},
+        window::{WindowInfo, WindowLocator, resize_client_area},
+    },
+    vision::{FrameBuffer, template::TemplateCache},
+};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug)]
+pub enum Command {
+    Toggle,
+    Pause,
+    Resume,
+    Exit,
+    Refresh,
+    Capture,
+    ReloadTemplates,
+    Configure(Box<AppConfig>),
+}
+impl Command {
+    fn interrupts(&self) -> bool {
+        matches!(
+            self,
+            Self::Toggle | Self::Pause | Self::Exit | Self::Configure(_) | Self::ReloadTemplates
+        )
+    }
+}
+#[derive(Debug)]
+pub enum Event {
+    Running(bool),
+    Window(String),
+    Stats { scans: u64, actions: u64 },
+    Log { warning: bool, text: String },
+    Templates(Vec<String>),
+    Captured(PathBuf),
+    Exited,
+}
+#[derive(Debug, Default)]
+struct Signals {
+    cancel: AtomicBool,
+    pending: AtomicUsize,
+}
+#[derive(Debug, Clone)]
+pub struct Controller {
+    tx: Sender<Command>,
+    signals: Arc<Signals>,
+}
+impl Controller {
+    pub fn send(&self, cmd: Command) -> Result<()> {
+        let interrupts = cmd.interrupts();
+        if interrupts {
+            self.signals.pending.fetch_add(1, SeqCst);
+            self.signals.cancel.store(true, SeqCst);
+        }
+        self.tx.send(cmd).map_err(|_| {
+            if interrupts {
+                self.signals.pending.fetch_sub(1, SeqCst);
+            }
+            tracing::warn!("命令发送失败：工作线程已退出");
+            AppError::Disconnected
+        })
+    }
+}
+#[derive(Debug)]
+pub struct Runtime {
+    control: Controller,
+    pub events: Receiver<Event>,
+    thread: Option<JoinHandle<()>>,
+}
+impl Runtime {
+    pub fn start(config: AppConfig, wake: impl Fn() + Send + Sync + 'static) -> Result<Self> {
+        config.validate()?;
+        let (tx, rx) = mpsc::channel();
+        let (ev, events) = mpsc::channel();
+        let control = Controller {
+            tx,
+            signals: Arc::default(),
+        };
+        let worker_control = control.clone();
+        let thread = thread::Builder::new()
+            .name("ladle-engine".into())
+            .spawn(move || {
+                let output = Output { tx: ev, wake };
+                let mut worker = Worker::new(config, &output);
+                worker.run(&rx, &worker_control, &output);
+                output.emit(Event::Exited);
+            })?;
+        Ok(Self {
+            control,
+            events,
+            thread: Some(thread),
+        })
+    }
+    pub fn controller(&self) -> Controller {
+        self.control.clone()
+    }
+    pub fn send(&self, cmd: Command) -> Result<()> {
+        self.control.send(cmd)
+    }
+}
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if let Some(handle) = self.thread.take() {
+            if !handle.is_finished()
+                && let Err(e) = self.send(Command::Exit)
+            {
+                tracing::warn!("关闭引擎：{e}");
+            }
+            if handle.join().is_err() {
+                tracing::warn!("工作线程异常退出");
+            }
+        }
+    }
+}
+struct Output<F> {
+    tx: Sender<Event>,
+    wake: F,
+}
+impl<F: Fn()> Output<F> {
+    fn emit(&self, event: Event) {
+        if self.tx.send(event).is_ok() {
+            (self.wake)();
+        } else {
+            tracing::warn!("界面事件接收端已断开");
+        }
+    }
+    fn warn(&self, text: String) {
+        tracing::warn!("{text}");
+        self.emit(Event::Log {
+            warning: true,
+            text,
+        });
+    }
+}
+
+struct Detector<'a, F> {
+    output: &'a Output<F>,
+    cache: &'a TemplateCache,
+    cancel: &'a AtomicBool,
+}
+impl<F: Fn()> VisionDetector for Detector<'_, F> {
+    fn notice(&mut self, message: &str) {
+        self.output.emit(Event::Log {
+            warning: false,
+            text: message.to_owned(),
+        });
+    }
+    fn detect(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
+        if self.cancel.load(SeqCst) {
+            return Err(AppError::Platform("扫描已被控制命令中断".into()));
+        }
+        let Some(hit) = self.cache.detect(id, frame) else {
+            return Ok(None);
+        };
+        let rect = self
+            .cache
+            .action_rect(id, hit)
+            .ok_or_else(|| AppError::Config(format!("{id}: 点击偏移超出游戏画布")))?;
+        Ok(Some(Detection {
+            rect,
+            requires_ad_free: self.cache.requires_ad_free(id),
+        }))
+    }
+}
+struct Input<'a, F> {
+    window: &'a WindowInfo,
+    signals: &'a Signals,
+    chrome_top_px: u32,
+    output: &'a Output<F>,
+}
+
+fn delivered(action: Action, receipt: InputReceipt, tap: u8, total: u8) -> String {
+    format!(
+        "系统已提交 id={} type={:?} tap={tap}/{total} client=({}, {}) hold_ms={}",
+        action.id, action.kind, receipt.client_x, receipt.client_y, receipt.hold_ms
+    )
+}
+
+impl<F: Fn()> ActionExecutor for Input<'_, F> {
+    fn execute(&mut self, action: Action, c: &AppConfig) -> Result<()> {
+        let n = match action.kind {
+            ActionKind::Burst(n) if (3..=5).contains(&n) => n,
+            ActionKind::Burst(n) => {
+                return Err(AppError::Input(format!(
+                    "id={} type=Burst({n}) 连点次数不合法",
+                    action.id
+                )));
+            }
+            _ => 1,
+        };
+        let mut rng = rand::rng();
+        for i in 0..n {
+            let tap = i + 1;
+            let context = |err: AppError, x: u32, y: u32| {
+                AppError::Input(format!(
+                    "id={} type={:?} tap={tap}/{n} target_client=({}, {}) 已完整提交={i}/{n}；原因：{err}",
+                    action.id,
+                    action.kind,
+                    x,
+                    u64::from(y) + u64::from(self.chrome_top_px)
+                ))
+            };
+            let (x, y) = if i == 0 {
+                (action.x, action.y)
+            } else {
+                let p = sample_point(
+                    &mut rng,
+                    action.bounds,
+                    c.anti_detect.click_inner_margin_ratio,
+                )
+                .ok_or_else(|| {
+                    context(AppError::Config("连点边界为空".into()), action.x, action.y)
+                })?;
+                let until = Instant::now() + Duration::from_millis(rand::random_range(45..=90));
+                while Instant::now() < until {
+                    if self.signals.cancel.load(SeqCst) {
+                        return Err(context(
+                            AppError::Platform("连点间隔内取消".into()),
+                            p.0,
+                            p.1,
+                        ));
+                    }
+                    thread::sleep(
+                        until
+                            .saturating_duration_since(Instant::now())
+                            .min(Duration::from_millis(8)),
+                    );
+                }
+                p
+            };
+            let client_y = client_y(self.chrome_top_px, y, self.window.client_height)
+                .map_err(|e| context(e, x, y))?;
+            if self.chrome_top_px == 0
+                && x >= self.window.client_width * 3 / 5
+                && client_y < self.window.client_height * 12 / 100
+            {
+                return Err(context(
+                    AppError::Platform("未确认顶部边界，不点击胶囊保护区".into()),
+                    x,
+                    y,
+                ));
+            }
+            let receipt = Win32InputController::act(
+                x,
+                client_y,
+                Duration::from_millis(action.hold_ms.unwrap_or(0)),
+                if i == 0 && c.anti_detect.smooth_move {
+                    c.anti_detect.smooth_move_steps
+                } else {
+                    1
+                },
+                &self.signals.cancel,
+                self.window,
+                c.window.require_foreground,
+            )
+            .map_err(|e| context(e, x, y))?;
+            // Emit once per delivered down/up pair. Earlier taps in an interrupted burst
+            // remain visible; no success event is manufactured for the failed tap.
+            self.output.emit(Event::Log {
+                warning: false,
+                text: delivered(action, receipt, tap, n),
+            });
+        }
+        Ok(())
+    }
+}
+fn client_y(top: u32, game_y: u32, height: u32) -> Result<u32> {
+    top.checked_add(game_y)
+        .filter(|&y| y < height)
+        .ok_or_else(|| AppError::Platform("坐标超出客户区".into()))
+}
+pub fn default_capture_path() -> Result<PathBuf> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| AppError::Platform(e.to_string()))?
+        .as_nanos();
+    Ok(Path::new("captures").join(format!("client-{stamp}.png")))
+}
+pub fn save_capture(frame: &FrameBuffer, path: &Path) -> Result<()> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    image::save_buffer_with_format(
+        path,
+        &frame.rgba,
+        frame.width,
+        frame.height,
+        image::ColorType::Rgba8,
+        image::ImageFormat::Png,
+    )?;
+    Ok(())
+}
+
+struct Worker {
+    config: AppConfig,
+    cache: Option<TemplateCache>,
+    engine: AutomationEngine,
+    capturer: FrameCapturer,
+    schedule: ScanSchedule,
+    scans: u64,
+    actions: u64,
+    last_window: Option<(isize, u32, u32, u32, u32, bool, bool)>,
+    running: bool,
+    last_chrome: Option<u32>,
+}
+fn hotkeys(keys: &Hotkeys, control: &Controller) -> Result<HotkeyThread> {
+    let sender = control.clone();
+    HotkeyThread::start(keys, move |key| {
+        let cmd = match key {
+            HotkeyAction::Toggle => Command::Toggle,
+            HotkeyAction::Capture => Command::Capture,
+            HotkeyAction::Exit => Command::Exit,
+        };
+        if let Err(e) = sender.send(cmd) {
+            tracing::warn!("热键发送失败：{e}");
+        }
+    })
+}
+impl Worker {
+    fn new(mut config: AppConfig, out: &Output<impl Fn()>) -> Self {
+        config.enforce_privileges();
+        let mut worker = Self {
+            config,
+            cache: None,
+            engine: AutomationEngine::default(),
+            capturer: FrameCapturer::default(),
+            schedule: ScanSchedule::new(Instant::now()),
+            scans: 0,
+            actions: 0,
+            last_window: None,
+            running: false,
+            last_chrome: None,
+        };
+        worker.reload(out);
+        worker
+    }
+    fn reload(&mut self, out: &Output<impl Fn()>) {
+        self.cache = None;
+        self.engine = AutomationEngine::default();
+        match TemplateCache::load(&self.config.templates) {
+            Ok(cache) => {
+                out.emit(Event::Templates(cache.statuses()));
+                self.cache = Some(cache);
+            }
+            Err(e) => {
+                out.warn(format!("无法加载模板：{e}"));
+                out.emit(Event::Templates(Vec::new()));
+            }
+        }
+    }
+    fn set_running(&mut self, value: bool, out: &Output<impl Fn()>) {
+        self.running = value;
+        self.engine.reset_context();
+        self.schedule.reset(Instant::now());
+        out.emit(Event::Running(value));
+        out.emit(Event::Log {
+            warning: false,
+            text: if value {
+                "引擎已启动"
+            } else {
+                "引擎已暂停"
+            }
+            .into(),
+        });
+    }
+    fn window(&mut self, out: &Output<impl Fn()>, force: bool) -> Result<WindowInfo> {
+        let found = WindowLocator::locate(&self.config.window);
+        let w = match found {
+            Ok(w) => w,
+            Err(e) => {
+                self.engine.reset_context();
+                self.last_chrome = None;
+                if self.last_window.take().is_some() || force {
+                    out.emit(Event::Window(format!("未锁定窗口：{e}")));
+                }
+                return Err(e);
+            }
+        };
+        let key = (
+            w.hwnd,
+            w.pid,
+            w.client_width,
+            w.client_height,
+            w.dpi,
+            w.foreground,
+            w.minimized,
+        );
+        if self.last_window.is_some_and(|prev| prev != key) {
+            self.engine.reset_context();
+            self.last_chrome = None;
+        }
+        if force || self.last_window != Some(key) {
+            out.emit(Event::Window(format!(
+                "{}  ·  {}  ·  PID {}\n客户区 {} × {} px  ·  DPI {} ({:.0}%)  ·  {}",
+                w.title,
+                w.process_name,
+                w.pid,
+                w.client_width,
+                w.client_height,
+                w.dpi,
+                f64::from(w.dpi) * 100. / 96.,
+                if w.minimized {
+                    "已最小化"
+                } else if w.foreground {
+                    "前景"
+                } else {
+                    "后台"
+                }
+            )));
+            self.last_window = Some(key);
+        }
+        Ok(w)
+    }
+    fn scan(&mut self, signals: &Signals, out: &Output<impl Fn()>) -> Result<()> {
+        let w = self.window(out, false)?;
+        let cfg = &self.config;
+        if w.minimized || (cfg.window.require_foreground && !w.foreground) {
+            return Err(AppError::Platform("等待目标窗口处于前景且非最小化".into()));
+        }
+        let cache = self
+            .cache
+            .as_mut()
+            .ok_or_else(|| AppError::Config("尚未加载模板清单".into()))?;
+        if cfg.window.auto_resize
+            && (w.client_width, w.client_height)
+                != (
+                    cfg.window.target_client_width,
+                    cfg.window.target_client_height,
+                )
+        {
+            resize_client_area(
+                &w,
+                cfg.window.target_client_width,
+                cfg.window.target_client_height,
+            )?;
+            return Ok(());
+        }
+        let (chrome_top_px, frame) = self.capturer.capture_game(&w)?;
+        if self.last_chrome != Some(chrome_top_px) {
+            self.engine.reset_context();
+            self.last_chrome = Some(chrome_top_px);
+            out.emit(Event::Log {
+                warning: false,
+                text: format!(
+                    "游戏画布 {} × {}；chrome_top_px = {chrome_top_px}",
+                    frame.width, frame.height
+                ),
+            });
+        }
+        cache.prepare(frame.width, frame.height)?;
+        // No negative inference from a missing mandatory reward detector.
+        for id in [
+            "claim_reward",
+            "frog_reward_marker",
+            "snail_reward_marker",
+            "butterfly_reward_marker",
+            "offline_reward_marker",
+            "jar_reward_marker",
+            "cat_feed_marker",
+            "cat_play_marker",
+        ] {
+            if !cache.is_ready(id) {
+                return Err(AppError::Config(format!("{id} 不可用，不执行自动输入")));
+            }
+        }
+        self.scans += 1;
+        if self
+            .engine
+            .step_with_chrome(
+                cfg,
+                frame,
+                &mut Detector {
+                    output: out,
+                    cache,
+                    cancel: &signals.cancel,
+                },
+                &mut Input {
+                    window: &w,
+                    signals,
+                    chrome_top_px,
+                    output: out,
+                },
+                Instant::now(),
+                chrome_top_px > 0,
+            )?
+            .is_some()
+        {
+            self.actions += 1;
+        }
+        out.emit(Event::Stats {
+            scans: self.scans,
+            actions: self.actions,
+        });
+        Ok(())
+    }
+    fn capture(&mut self, out: &Output<impl Fn()>) -> Result<()> {
+        let w = self.window(out, false)?;
+        let frame = self.capturer.capture(&w)?;
+        let path = default_capture_path()?;
+        save_capture(frame, &path)?;
+        out.emit(Event::Captured(path));
+        Ok(())
+    }
+    fn run(&mut self, rx: &Receiver<Command>, control: &Controller, out: &Output<impl Fn()>) {
+        let bind = |keys: &Hotkeys| match hotkeys(keys, control) {
+            Ok(h) => Some(h),
+            Err(e) => {
+                out.warn(format!("全局热键未生效：{e}"));
+                None
+            }
+        };
+        let mut binding = bind(&self.config.hotkeys);
+        let mut due = Instant::now();
+        let mut failures = 0u32;
+        loop {
+            let message = if self.running {
+                rx.recv_timeout(due.saturating_duration_since(Instant::now()))
+            } else {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            };
+            match message {
+                Err(RecvTimeoutError::Disconnected) => {
+                    out.warn("命令通道断开，引擎退出".into());
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    // Arm first, then inspect pending interrupts. A concurrent producer must
+                    // either be counted here or set cancel after this store (no lost stop).
+                    control.signals.cancel.store(false, SeqCst);
+                    if control.signals.pending.load(SeqCst) == 0 {
+                        let now = Instant::now();
+                        let delay = match self.scan(&control.signals, out) {
+                            Ok(()) => {
+                                failures = 0;
+                                self.schedule.next_delay(&self.config.anti_detect, now)
+                            }
+                            Err(AppError::Input(detail)) => {
+                                failures = 0;
+                                out.warn(format!(
+                                    "输入被拦截或中断：{detail}；下次扫描重新确认画面"
+                                ));
+                                self.schedule.next_delay(&self.config.anti_detect, now)
+                            }
+                            Err(e) => {
+                                failures = failures.saturating_add(1);
+                                let secs = 1u64 << failures.min(4);
+                                out.warn(format!("{e}；{secs} 秒后重试"));
+                                Duration::from_secs(secs)
+                            }
+                        };
+                        due = Instant::now() + delay;
+                    }
+                }
+                Ok(cmd) => {
+                    if cmd.interrupts() {
+                        control.signals.pending.fetch_sub(1, SeqCst);
+                    }
+                    match cmd {
+                        Command::Exit => break,
+                        Command::Toggle => self.set_running(!self.running, out),
+                        Command::Pause => self.set_running(false, out),
+                        Command::Resume => self.set_running(true, out),
+                        Command::Refresh => {
+                            if let Err(e) = self.window(out, true) {
+                                out.warn(e.to_string());
+                            }
+                        }
+                        Command::Capture => {
+                            if let Err(e) = self.capture(out) {
+                                out.warn(format!("截图失败：{e}"));
+                            }
+                        }
+                        Command::ReloadTemplates => self.reload(out),
+                        Command::Configure(mut c) => {
+                            if let Err(e) = c.validate() {
+                                self.set_running(false, out);
+                                out.warn(format!("拒绝配置并暂停：{e}"));
+                            } else {
+                                c.enforce_privileges();
+                                if self.config.hotkeys != c.hotkeys || binding.is_none() {
+                                    drop(binding.take());
+                                    binding = bind(&c.hotkeys);
+                                }
+                                self.config = *c;
+                                self.reload(out);
+                                self.last_window = None;
+                                self.schedule.reset(Instant::now());
+                                out.emit(Event::Log {
+                                    warning: false,
+                                    text: "已应用配置快照".into(),
+                                });
+                            }
+                        }
+                    }
+                    due = Instant::now();
+                    failures = 0;
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn delivered_log_uses_the_receipt_not_the_requested_target_or_hold() {
+        let a = Action {
+            id: "mail_claim_all",
+            x: 250,
+            y: 630,
+            kind: ActionKind::Click,
+            bounds: crate::vision::roi::Rect {
+                x: 246,
+                y: 626,
+                width: 10,
+                height: 10,
+            },
+            hold_ms: None,
+        };
+        let r = InputReceipt {
+            client_x: 251,
+            client_y: 685,
+            hold_ms: 63,
+        };
+        let text = delivered(a, r, 1, 1);
+        assert_eq!(
+            text,
+            "系统已提交 id=mail_claim_all type=Click tap=1/1 client=(251, 685) hold_ms=63"
+        );
+    }
+    #[test]
+    fn game_to_client_offset_restored_once_and_checked() -> Result<()> {
+        for (height, top) in [(981, 55), (985, 55), (640, 0)] {
+            assert_eq!(client_y(top, 0, height)?, top);
+            assert_eq!(client_y(top, height - top - 1, height)?, height - 1);
+            assert!(client_y(top, height - top, height).is_err());
+        }
+        assert!(client_y(55, u32::MAX, 981).is_err());
+        Ok(())
+    }
+}
