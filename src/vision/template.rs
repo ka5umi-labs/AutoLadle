@@ -26,6 +26,7 @@ use std::{
 const REQUIRED: &[&str] = &[
     "upgrade",
     "offline_reward_entry",
+    "jar_fairy_entry",
     "collect_dishes",
     "daily_mission",
     "camera_mission",
@@ -227,6 +228,7 @@ fn mandatory_ad(id: &str) -> bool {
             | "double_reward"
             | "event_snail"
             | "butterfly"
+            | "jar_fairy_entry"
             | "offline_reward_entry"
             | "offline_reward"
             | "cat_feed_x2"

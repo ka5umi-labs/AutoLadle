@@ -193,10 +193,12 @@ min_saturation = 0.29
 [[templates]]
 id = "achievement_tab"
 file = "achievement_tab.png"
-threshold = 0.95
+threshold = 0.88
 roi = { anchor = "Center", x = 0.19731801, y = -0.29462366, width = 0.18390805, height = 0.08172043 }
 red_dot = { x = 87, y = -4, radius = 3 }
-click_offset_y = -10
+# 匹配框含区分页签状态的下边线，点在页签文字内。
+click_bottom_box = { width = 28, height = 12 }
+click_offset_y = -23
 
 # 底部「推荐食谱研究」标题，不取动态等级。
 # client18.png; canvas crop x=193, y=695, w=137, h=29
@@ -385,3 +387,15 @@ click_offset_y = -38
 min_saturation = 0.23
 requires_ad_free = true
 roi = { anchor = "BottomCenter", x = 0, y = 0.073, width = 0.18, height = 0.062 }
+
+# client-1796038278880409400.png 原始客户区 (279,899,14,16)：福字左部笔画及菱形边线。
+# 罐身随动画轻微倾斜；只在木台正上方搜这块固定纹样，点在罐身中央。
+[[templates]]
+id = "jar_fairy_entry"
+file = "jar_fairy_entry.png"
+threshold = 0.88
+requires_ad_free = true
+roi = { anchor = "BottomCenter", x = 0.037, y = 0.0774, width = 0.105, height = 0.060 }
+click_bottom_box = { width = 10, height = 8 }
+click_offset_x = 11
+click_offset_y = -10

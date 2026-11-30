@@ -245,6 +245,7 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
     let ids = [
         "upgrade",
         "offline_reward_entry",
+        "jar_fairy_entry",
         "collect_dishes",
         "daily_mission",
         "camera_mission",
@@ -308,6 +309,7 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
     for id in [
         "frog_prince",
         "jar_fairy",
+        "jar_fairy_entry",
         "claim_reward",
         "butterfly",
         "event_snail",

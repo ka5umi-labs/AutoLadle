@@ -201,8 +201,13 @@ fn hud_interrupt(
             return Ok(Some("离线金币木牌抢占"));
         }
     }
-    if entitled && cfg.random_events.jar_fairy && visible("jar_reward_marker")? {
-        return Ok(Some("罐子精灵抢占"));
+    if entitled && cfg.random_events.jar_fairy {
+        if visible("jar_reward_marker")? {
+            return Ok(Some("罐子精灵奖励抢占"));
+        }
+        if visible("jar_fairy_entry")? {
+            return Ok(Some("底部福罐入口抢占"));
+        }
     }
     if visible("cat_play_marker")? {
         return Ok(Some("进入猫咪玩耍页"));
@@ -736,6 +741,7 @@ impl Worker {
             "butterfly_reward_marker",
             "offline_reward_marker",
             "offline_reward_entry",
+            "jar_fairy_entry",
             "jar_reward_marker",
             "cat_feed_marker",
             "cat_play_marker",
@@ -931,6 +937,89 @@ mod tests {
         }
         Ok(())
     }
+    fn reference_frame(path: &Path) -> Result<FrameBuffer> {
+        let im = image::open(path)?.into_rgba8();
+        let mut f = FrameBuffer {
+            width: im.width(),
+            height: im.height(),
+            rgba: im.into_raw(),
+            gray: Vec::new(),
+        };
+        assert!(f.refresh_gray());
+        assert_eq!(f.strip_wechat_chrome(), 55);
+        Ok(f)
+    }
+    #[test]
+    fn five_real_jar_flashes_preserve_hold_until_summoning_is_authorized() -> Result<()> {
+        use crate::vision::roi::Rect;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let dir = root.join("captures");
+        let names = [
+            "client-1796038278880409400.png",
+            "client-1796038278960451500.png",
+            "client-1796038279013980400.png",
+            "client-1796038279086759100.png",
+            "client-1796038279135463000.png",
+        ];
+        let empty = tempfile::tempdir()?;
+        let mut c = AppConfig::default();
+        c.templates.override_dir = empty.path().into();
+        c.templates.manifest_path = root.join(c.templates.manifest_path);
+        let mut cache = TemplateCache::load(&c.templates)?;
+        cache.prepare(540, 955)?;
+        let flag = AtomicBool::new(false);
+        let mut p = UpgradeProbe {
+            id: "upgrade",
+            expected_canvas: (540, 955, 55),
+            misses: 0,
+        };
+        // The arrow is covered in these frames; this is the pre-flash held action box.
+        // Card colour is independently sampled at its bottom-left anchor.
+        let hold = Rect {
+            x: 60,
+            y: 780,
+            width: 21,
+            height: 20,
+        };
+        for name in names {
+            let path = dir.join(name);
+            if !path.try_exists()? {
+                continue;
+            }
+            let f = reference_frame(&path)?;
+            assert_eq!((f.width, f.height), (540, 955));
+            assert!(
+                cache.detect("jar_fairy_entry", &f).is_some(),
+                "{name}: jar entrance"
+            );
+            assert!(facility_card_or_flash(&f), "{name}: card / flash evidence");
+            assert!(
+                cache.detect("upgrade", &f).is_none(),
+                "{name}: the sequence must exercise pixel evidence without the arrow template"
+            );
+            // Alternate permissions on the same real frame. Never send actual input.
+            for (pass, master, jar) in [
+                (false, true, true),
+                (true, false, true),
+                (true, true, false),
+                (true, true, true),
+            ] {
+                c.privileges.ad_free_pass = pass;
+                c.features.auto_random_events = master;
+                c.random_events.jar_fairy = jar;
+                let lookup = |id| checked_match(&cache, &f, id, &flag);
+                let expected = (pass && master && jar).then_some("底部福罐入口抢占");
+                assert_eq!(
+                    p.on_frame(&c, 55, &f, hold, lookup)?,
+                    expected,
+                    "{name}: hold"
+                );
+                assert_eq!(sale_stop_reason(&c, lookup)?, expected, "{name}: sell");
+                assert_eq!(p.misses, 0, "{name}: white flash must not age out the hold");
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn replay_held_recipe_through_sustained_flash_then_actual_grey() -> Result<()> {
         use crate::vision::roi::Rect;
@@ -938,25 +1027,13 @@ mod tests {
         if !dir.try_exists()? {
             return Ok(());
         }
-        let read = |name: &str| -> Result<FrameBuffer> {
-            let im = image::open(dir.join(name))?.into_rgba8();
-            let mut f = FrameBuffer {
-                width: im.width(),
-                height: im.height(),
-                rgba: im.into_raw(),
-                gray: Vec::new(),
-            };
-            assert!(f.refresh_gray());
-            assert_eq!(f.strip_wechat_chrome(), 55);
-            Ok(f)
-        };
         let mut cfg = AppConfig::default();
         let empty = tempfile::tempdir()?;
         cfg.templates.override_dir = empty.path().into();
         cfg.templates.manifest_path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join(&cfg.templates.manifest_path);
-        let mut active = read("client18.png")?;
-        let grey = read("client19.png")?;
+        let mut active = reference_frame(&dir.join("client18.png"))?;
+        let grey = reference_frame(&dir.join("client19.png"))?;
         let mut cache = TemplateCache::load(&cfg.templates)?;
         cache.prepare(active.width, active.height)?;
         let id = "recipe_upgrade_btn";
@@ -1063,6 +1140,7 @@ mod tests {
         for marker in [
             "offline_reward_marker",
             "offline_reward_entry",
+            "jar_fairy_entry",
             "jar_reward_marker",
         ] {
             for pass in [false, true] {
@@ -1071,7 +1149,7 @@ mod tests {
                         c.privileges.ad_free_pass = pass;
                         c.features.auto_random_events = master;
                         c.random_events.offline_reward = event && marker.starts_with("offline_");
-                        c.random_events.jar_fairy = event && marker == "jar_reward_marker";
+                        c.random_events.jar_fairy = event && marker.starts_with("jar_");
                         let entitled = pass && master && event;
                         assert_eq!(
                             p.observe(
@@ -1086,7 +1164,7 @@ mod tests {
                         assert_eq!(
                             sale_stop_reason(&c, |id| Ok(id == marker || id == "collect_dishes"))?
                                 .is_some(),
-                            entitled || marker != "offline_reward_entry"
+                            entitled || marker.ends_with("_marker")
                         );
                     }
                 }

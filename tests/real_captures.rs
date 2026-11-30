@@ -18,7 +18,8 @@ use std::{
 };
 
 const TOP: u32 = 55;
-const HUD: &[u8] = &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540];
+// Five flash frames have a badged clipboard and prices but no badge on the recipe book.
+const HUD: &[u8] = &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 46, 47, 48, 49, 50];
 // Numeric keys are test-only: the matcher never sees a filename or corpus index.
 const SNAIL: u8 = 30;
 const BUTTERFLY: u8 = 31;
@@ -44,6 +45,16 @@ const SESSION_540: &[(u8, &str)] = &[
     (FEED_DONE, "client-1796033335274056400.png"),
     (HUD_540, "client-1796033340492309200.png"),
 ];
+const FIRST_JAR_FLASH: u8 = 46;
+const TASK_540: u8 = 51;
+const SESSION_JAR_TASK: &[(u8, &str)] = &[
+    (FIRST_JAR_FLASH, "client-1796038278880409400.png"),
+    (47, "client-1796038278960451500.png"),
+    (48, "client-1796038279013980400.png"),
+    (49, "client-1796038279086759100.png"),
+    (50, "client-1796038279135463000.png"),
+    (TASK_540, "client-1796038335721671800.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -61,6 +72,7 @@ fn filename(n: u8) -> String {
     OPTIONAL
         .iter()
         .chain(SESSION_540)
+        .chain(SESSION_JAR_TASK)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -88,15 +100,20 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         Ok(_) => {}
     }
     let mut frames = BTreeMap::new();
-    let mut has_session = false;
-    for (_, name) in SESSION_540 {
-        has_session |= dir.join(name).try_exists()?;
-    }
-    for n in (1..=29)
+    let mut ids: Vec<_> = (1..=29)
         .filter(|n| *n != 27)
         .chain(OPTIONAL.iter().map(|&(n, _)| n))
-        .chain(SESSION_540.iter().filter(|_| has_session).map(|&(n, _)| n))
-    {
+        .collect();
+    for session in [SESSION_540, SESSION_JAR_TASK] {
+        let mut present = false;
+        for (_, name) in session {
+            present |= dir.join(name).try_exists()?;
+        }
+        if present {
+            ids.extend(session.iter().map(|&(n, _)| n));
+        }
+    }
+    for n in ids {
         let path = dir.join(filename(n));
         if (SNAIL..DRAG_FIRST).contains(&n) && !path.try_exists()? {
             continue;
@@ -201,7 +218,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 41);
+    assert_eq!(annotated.len(), 42);
     Ok(())
 }
 
@@ -222,6 +239,7 @@ const fn label(id: &'static str, present: &'static [u8], area: BoxPx) -> Label {
     Label { id, present, area }
 }
 const LABELS: &[Label] = &[
+    // The facility persists in frames 46..50; white rays obscure its arrow in all five.
     label(
         "upgrade",
         &[2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540],
@@ -231,13 +249,17 @@ const LABELS: &[Label] = &[
     // client28's clipboard has a coral badge at (494,174), just like client2.
     label("daily_mission", HUD, (462, 166, 502, 206)),
     label("camera_mission", &[28], (461, 627, 503, 671)),
-    label("recipe_book", HUD, (382, 820, 436, 883)),
+    label(
+        "recipe_book",
+        &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540],
+        (382, 820, 436, 883),
+    ),
     // client13: level-up text covers the envelope; not an actionable banner.
     label("mail_banner", &[12, 28], (236, 185, 290, 237)),
     label("frog_prince", &[6, 7], (16, 343, 69, 397)),
     label(
         "butterfly",
-        &[2, 3, 4, 5, 6, 7, 9, 13, 28, HUD_540],
+        &[2, 3, 4, 5, 6, 7, 9, 13, 28, HUD_540, 46, 47, 48, 49, 50],
         (13, 350, 68, 459),
     ),
     label("event_snail", &[2, 3, 4, 5, 28], (11, 345, 70, 399)),
@@ -258,13 +280,13 @@ const LABELS: &[Label] = &[
     // The download glyph remains visible under the client26 success overlay.
     label("camera_preview", &[25, 26], (45, 891, 112, 976)),
     label("task_claim", &[20, 22], (365, 274, 449, 720)),
-    label("achievement_tab", &[20, 21], (261, 213, 463, 264)),
+    label("achievement_tab", &[20, 21, TASK_540], (261, 221, 463, 262)),
     label("recipe_upgrade_btn", &[18, RECIPE], (307, 784, 468, 846)),
     label("mail_claim_all", &[17, MAIL], (185, 711, 338, 774)),
     label("store_marker", &[14, 15], (48, 209, 241, 266)),
     label("settings_marker", &[16], (80, 215, 448, 617)),
     label("event_popup_marker", &[1], (67, 247, 448, 904)),
-    label("task_marker", &[20, 21], (60, 213, 264, 262)),
+    label("task_marker", &[20, 21, TASK_540], (60, 213, 264, 262)),
     label("achievement_marker", &[22, 23], (260, 213, 463, 262)),
     label("recipe_marker", &[18, 19, RECIPE], (165, 742, 362, 786)),
     label("mail_marker", &[17, MAIL], (259, 242, 439, 289)),
@@ -277,6 +299,11 @@ const LABELS: &[Label] = &[
     label("offline_reward_entry", &[2, HUD_540], (211, 834, 297, 903)),
     label("offline_reward_marker", &[11], (174, 347, 350, 419)),
     label("snail_reward_marker", &[29, SNAIL], (177, 440, 347, 506)),
+    label(
+        "jar_fairy_entry",
+        &[3, 12, 46, 47, 48, 49, 50],
+        (256, 828, 331, 907),
+    ),
     label("jar_reward_marker", &[12], (176, 596, 412, 650)),
     label("jar_claim_reward", &[12], (226, 641, 362, 697)),
     label(
@@ -347,11 +374,16 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
 // Recognition still has to find a real price coin, even though dispatch targets slot one.
 fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
     let (first, pitch, height) = match n {
-        HUD_540 => (27, 64, 1010),
+        HUD_540..=50 => (27, 64, 1010),
         1..=10 => (29, 62, 981),
         _ => (26, 62, 985),
     };
-    (0..8).any(|slot| x.abs_diff(first + pitch * slot) <= 10)
+    let occupied = if (FIRST_JAR_FLASH..=50).contains(&n) {
+        6
+    } else {
+        8
+    };
+    (0..occupied).any(|slot| x.abs_diff(first + pitch * slot) <= 10)
         && (height - 14..height - 3).contains(&y)
 }
 
@@ -359,10 +391,13 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
         (HUD_540, "offline_reward_entry") => (220, 851, 311, 929),
-        (HUD_540, "collect_dishes") => (13, 991, 525, 1010),
+        (HUD_540..=50, "collect_dishes") => (13, 991, 525, 1010),
         (HUD_540, "upgrade") => (57, 829, 84, 857),
-        (HUD_540, "daily_mission") => (480, 174, 519, 208),
+        (HUD_540..=50, "daily_mission") => (480, 174, 519, 208),
         (HUD_540, "recipe_book") => (398, 849, 450, 901),
+        (FIRST_JAR_FLASH..=50, "jar_fairy_entry") => (261, 850, 338, 930),
+        (TASK_540, "achievement_tab") => (270, 225, 475, 268),
+        (TASK_540, "task_marker") => (65, 219, 271, 269),
         (8 | 10 | 29, "claim_reward") => (193, 546, 328, 609),
         (11, "claim_reward") => (192, 612, 330, 674),
         (12, "claim_reward" | "jar_claim_reward") => (225, 641, 363, 698),
@@ -471,6 +506,8 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                     l.id,
                     "recipe_upgrade_btn"
                         | "recipe_book"
+                        | "jar_fairy_entry"
+                        | "achievement_tab"
                         | "offline_reward_entry"
                         | "claim_reward"
                         | "jar_claim_reward"
@@ -480,6 +517,8 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                 ) {
                     let bounds = match l.id {
                         "recipe_upgrade_btn" => recipe_core(n),
+                        "jar_fairy_entry" if n >= FIRST_JAR_FLASH => (270, 883, 325, 918),
+                        "jar_fairy_entry" => (266, 859, 317, 896),
                         "recipe_book" if n == HUD_540 => (402, 859, 438, 896),
                         "recipe_book" => (388, 836, 423, 873),
                         _ => bounds,
@@ -542,30 +581,37 @@ fn real_corpus_recognition_and_click_geometry() -> Result<()> {
         "real corpus disagreements:\n{}",
         mistakes.join("\n")
     );
-    // Controlled counterfactual for the absent unbadged clipboard photograph. Only
-    // desaturate the measured badge disks; artwork, geometry AND luma remain unchanged.
-    let (original, cache) = corpus.select(28)?;
-    let mut f = fixture(original);
-    let pristine = f.rgba.clone();
-    for (id, x, y) in [
-        ("daily_mission", 494, 174),
-        ("recipe_book", 421, 842),
-        ("camera_mission", 497, 635),
+    // Desaturate only the badge, preserving its luma. Recognition must fail even
+    // though the same icon/tab artwork is still present at precisely the same place.
+    for (n, id, x, y) in [
+        (28, "daily_mission", 494, 174),
+        (28, "recipe_book", 421, 842),
+        (28, "camera_mission", 497, 635),
+        (20, "achievement_tab", 422, 225),
+        (21, "achievement_tab", 422, 225),
+        (TASK_540, "achievement_tab", 435, 229),
     ] {
-        f.rgba.copy_from_slice(&pristine);
-        assert!(f.refresh_gray());
-        assert!(cache.detect(id, &f).is_some(), "baseline {id}");
+        if !corpus.frames.contains_key(&n) {
+            continue;
+        }
+        let (original, _) = corpus.select(n)?;
+        let mut f = fixture(original);
         for yy in y - 7..=y + 7 {
             for xx in x - 7..=x + 7 {
                 let i = ((yy - TOP) * f.width + xx) as usize;
-                f.rgba[4 * i..4 * i + 3].fill(f.gray[i]);
+                f.rgba[4 * i..4 * i + 3].fill(original.gray[i]);
             }
         }
         assert!(f.refresh_gray());
-        assert!(
-            cache.detect(id, &f).is_none(),
-            "{id} unexpectedly survived badge desaturation"
-        );
+        for scale in SCALES {
+            let resized = scaled(&f, scale)?;
+            corpus.cache.prepare(resized.width, resized.height)?;
+            assert!(
+                corpus.cache.detect(id, &resized).is_none(),
+                "{} @ {scale}‰: {id} survived badge desaturation",
+                filename(n)
+            );
+        }
     }
     Ok(())
 }
@@ -1217,6 +1263,144 @@ fn real_offline_pile_preempts_hud_waits_for_modal_and_checks_each_permission() -
             gated.target(n, 0, "collect_dishes", ActionKind::RapidTap)?;
             gated.backdrop(11, 800)?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn jar_entry_preempts_sidebar_waits_through_flashes_and_claims_only_after_emergence() -> Result<()>
+{
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    if !corpus.frames.contains_key(&FIRST_JAR_FLASH) {
+        return Ok(());
+    }
+    let mut run = Flow::new(&mut corpus);
+    run.c.features.auto_random_events = true;
+    run.c.privileges.ad_free_pass = true;
+    run.c.random_events.jar_fairy = true;
+    run.c.random_events.butterfly = true;
+    run.c.features.auto_collect_dishes = true;
+    run.c.features.auto_daily_tasks = true;
+    run.c.tasks.daily_mission = true;
+    run.click(FIRST_JAR_FLASH, 0, "jar_fairy_entry")?;
+    run.engine = AutomationEngine::new();
+    run.click(5, 0, "butterfly")?;
+    run.click(FIRST_JAR_FLASH, 1000, "jar_fairy_entry")?;
+    // Four subsequent frames from the same 255ms burst. Never re-tap the jar,
+    // continue the butterfly's central follow-up, or sell while the cat emerges.
+    for (n, ms) in [(47, 1080), (48, 1134), (49, 1206), (50, 1255), (50, 3400)] {
+        run.idle(n, ms)?;
+    }
+    run.c.features.auto_collect_dishes = false;
+    run.c.features.auto_daily_tasks = false;
+    let a = run.action(12, 3450)?;
+    assert_eq!(a.kind, ActionKind::Click);
+    assert!(matches!(a.id, "claim_reward" | "jar_claim_reward"));
+    assert!(inside((225, 641, 363, 698), a.x, a.y + TOP));
+    run.idle(12, 3500)?;
+
+    // Start directly on the emerged cat, with NO preceding entry cooldown. A
+    // lingering jar and a cooling reward must not dispatch another summon.
+    let mut emerged = Flow::new(&mut corpus);
+    emerged.c.features.auto_random_events = true;
+    emerged.c.privileges.ad_free_pass = true;
+    emerged.c.random_events.jar_fairy = true;
+    let a = emerged.action(12, 0)?;
+    assert!(matches!(a.id, "claim_reward" | "jar_claim_reward"));
+    emerged.idle(12, 500)?;
+    for (pass, master, jar) in [
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let mut gated = Flow::new(&mut corpus);
+        gated.c.features.auto_random_events = master;
+        gated.c.privileges.ad_free_pass = pass;
+        gated.c.random_events.jar_fairy = jar;
+        gated.idle(FIRST_JAR_FLASH, 0)?;
+        gated.idle(12, 1000)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn jar_summon_waits_for_its_title_and_yields_to_offline_pile() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut run = Flow::new(&mut corpus);
+    run.c.features.auto_random_events = true;
+    run.c.privileges.ad_free_pass = true;
+    run.c.random_events.jar_fairy = true;
+    run.c.random_events.offline_reward = true;
+    run.c.features.auto_collect_dishes = true;
+    run.click(3, 0, "jar_fairy_entry")?;
+    let (blue_cat, cache) = run.corpus.select(12)?;
+    let mut no_title = fixture(blue_cat);
+    paint(
+        &mut no_title,
+        Rect {
+            x: 184,
+            y: 547,
+            width: 216,
+            height: 43,
+        },
+        [128; 3],
+    );
+    assert!(no_title.refresh_gray());
+    assert!(cache.detect("jar_reward_marker", &no_title).is_none());
+    for id in [
+        "jar_fairy",
+        "claim_reward",
+        "jar_claim_reward",
+        "collect_dishes",
+    ] {
+        assert!(cache.detect(id, &no_title).is_some(), "fixture lost {id}");
+    }
+    assert_eq!(
+        observe(
+            &mut run.engine,
+            &run.c,
+            &no_title,
+            cache,
+            run.origin + Duration::from_millis(200)
+        )?,
+        None,
+        "jar title has not appeared; do not repeat the summon, press the reward, or sell dishes during the wait"
+    );
+    run.click(2, 400, "offline_reward_entry")?;
+    run.idle(3, 500)?;
+    run.click(11, 850, "claim_reward")?;
+    Ok(())
+}
+
+#[test]
+fn daily_page_switches_to_badged_tab_and_reopens_according_to_claim_result() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    if !corpus.frames.contains_key(&TASK_540) {
+        return Ok(());
+    }
+    for claim_page in [None, Some(20), Some(22)] {
+        let mut run = Flow::new(&mut corpus);
+        run.c.features.auto_daily_tasks = true;
+        run.c.tasks.daily_mission = true;
+        run.c.tasks.achievement = true;
+        run.click(FIRST_JAR_FLASH, 0, "daily_mission")?;
+        if claim_page == Some(20) {
+            run.click(20, 350, "task_claim")?;
+        }
+        run.click(TASK_540, 1200, "achievement_tab")?;
+        if claim_page == Some(22) {
+            run.click(22, 2300, "task_claim")?;
+        }
+        run.backdrop(23, 4000)?;
+        let reopen = 4000 + if claim_page.is_some() { 10_000 } else { 60_000 };
+        run.idle(FIRST_JAR_FLASH, reopen - 1)?;
+        run.click(FIRST_JAR_FLASH, reopen, "daily_mission")?;
     }
     Ok(())
 }

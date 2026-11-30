@@ -55,3 +55,9 @@ cargo test --release --lib vision::tests::bench_missing_720p -- --exact --ignore
 实际得分、插值对照和离线复测命令见 `docs/reward-calibration.md`。
 
 离线入口 `offline_reward_entry` 取底部中央金币堆与倾斜木牌的固定局部，不包含变化的金额。它与离线奖励弹窗 `offline_reward_marker` 是不同目标，都受离线事件开关与免广权益约束。`cat_play_marker` 同时识别选玩具和「请按箭头方向拖动玩具」粉色提示条，二者均等待用户手动操作。
+
+## 福罐入口与成就页签
+
+`jar_fairy_entry` 只在紧贴木台的底部中央区域寻找大罐身上的「福」字固定笔画。`jar_reward_marker` 是蓝猫出现后的标题，`claim_reward` / `jar_claim_reward` 是领取按钮；三者证据不可互换。在花园中央找到相似小摆件不构成召唤条件。
+
+`achievement_tab` 取未选中页签的字形及下沿，同时单独检查珊瑚红点。540×955 任务画布的原生最高 ZNCC 为 0.94928，比旧阈值 0.95 低约 0.00072。原探针 `(434,175)` 的 29/29 个像素均过色域门槛，因此保留探针偏移、半径和红点门控，阈值改为 0.88。`client22` 虽有红点但已处于成就页，`client23` 已选中且无红点，均不得作为可切换入口。

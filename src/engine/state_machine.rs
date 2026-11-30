@@ -74,8 +74,13 @@ const PANEL_TTL: Duration = Duration::from_secs(35);
 const CLOSE_INTERVAL: Duration = Duration::from_millis(1200);
 const OFFLINE_ENTRY: &str = "offline_reward_entry";
 const OFFLINE_ENTRY_WAIT: Duration = Duration::from_secs(2);
-const HUD: [&str; 13] = [
+const JAR_ENTRY: &str = "jar_fairy_entry";
+const JAR_ENTRY_WAIT: Duration = Duration::from_millis(2500);
+const TASK_REOPEN: Duration = Duration::from_secs(10);
+const EMPTY_TASK_REOPEN: Duration = Duration::from_secs(60);
+const HUD: [&str; 14] = [
     OFFLINE_ENTRY,
+    JAR_ENTRY,
     "hot_air_balloon",
     "camera_mission",
     "frog_prince",
@@ -105,6 +110,7 @@ fn ad_entry(id: &str) -> bool {
             | "event_snail"
             | "jar_fairy"
             | OFFLINE_ENTRY
+            | JAR_ENTRY
             | "offline_reward"
             | "double_reward"
     )
@@ -117,7 +123,7 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
         "frog_prince" => f.auto_random_events && e.frog_prince,
         "butterfly" => f.auto_random_events && e.butterfly,
         "event_snail" => f.auto_random_events && e.event_snail,
-        "jar_fairy" => f.auto_random_events && e.jar_fairy,
+        "jar_fairy" | JAR_ENTRY => f.auto_random_events && e.jar_fairy,
         "double_reward" => f.auto_random_events && e.double_reward,
         "offline_reward" | OFFLINE_ENTRY => f.auto_random_events && e.offline_reward,
         "camera_mission" => f.auto_random_events && e.camera_mission,
@@ -137,6 +143,9 @@ fn cooldown(c: &AppConfig, id: &str) -> Duration {
         "hot_air_balloon" | "recipe_bubble" => 2000,
         _ => 10_000,
     })
+}
+fn task_page(id: &str) -> bool {
+    matches!(id, "task_marker" | "achievement_marker")
 }
 fn needs_follow(id: &str) -> bool {
     ad_entry(id)
@@ -196,6 +205,7 @@ struct View<'a, D: ?Sized> {
     // Observations survive input rejection, unlike counters for submitted actions.
     previous_notice: Option<EpisodeNotice>,
     current_notice: Option<EpisodeNotice>,
+    task_page_visible: bool,
     orphan_child: Option<&'static str>,
     cooldown_on_success: Option<&'static str>,
 }
@@ -339,6 +349,16 @@ impl PlannedAction {
                 tracing::warn!(panel = p.id, "已达关闭重试上限；同一弹窗持续可见时不再输入");
             }
         }
+        if self.action.id == "task_claim" {
+            engine.task_claimed = true;
+        } else if self.action.kind == ActionKind::ClickBackdrop && task_page(self.action.id) {
+            let delay = if engine.task_claimed {
+                TASK_REOPEN
+            } else {
+                EMPTY_TASK_REOPEN
+            };
+            engine.daily_reopen_at = Some(finished_at.max(self.observed_at) + delay);
+        }
         if let Some(id) = self.cooldown {
             engine.history.insert(id, at);
         }
@@ -351,6 +371,8 @@ pub struct AutomationEngine {
     outstanding: Option<u64>,
     pending: Option<PendingFollowUp>,
     panel: Option<Panel>,
+    task_claimed: bool,
+    daily_reopen_at: Option<Instant>,
     history: HashMap<&'static str, Instant>,
     last_notice: Option<EpisodeNotice>,
     last_orphan: Option<&'static str>,
@@ -368,6 +390,7 @@ impl AutomationEngine {
         self.panel = None;
         self.last_notice = None;
         self.last_orphan = None;
+        self.task_claimed = false;
     }
 
     pub fn step_from_source(
@@ -430,6 +453,7 @@ impl AutomationEngine {
             chrome_known,
             previous_notice: self.last_notice,
             current_notice: None,
+            task_page_visible: false,
             orphan_child: None,
             cooldown_on_success: None,
         };
@@ -447,6 +471,11 @@ impl AutomationEngine {
         };
         self.last_notice = v.current_notice;
         self.last_orphan = v.orphan_child;
+        // A rejected action on a different screen cannot revive a previous visit.
+        // A transient owner dropout with its claim button still visible is the same visit.
+        if !v.task_page_visible && v.orphan_child != Some("task_claim") {
+            self.task_claimed = false;
+        }
         let Some(action) = action else {
             return Ok(None);
         };
@@ -622,10 +651,10 @@ impl AutomationEngine {
         v: &mut View<'_, D>,
     ) -> Result<Option<Action>> {
         if self.pending.is_some_and(|p| {
-            let ttl = if p.entry == OFFLINE_ENTRY {
-                OFFLINE_ENTRY_WAIT
-            } else {
-                FOLLOW_TTL
+            let ttl = match p.entry {
+                OFFLINE_ENTRY => OFFLINE_ENTRY_WAIT,
+                JAR_ENTRY => JAR_ENTRY_WAIT,
+                _ => FOLLOW_TTL,
             };
             v.now.saturating_duration_since(p.started) >= ttl
                 || !enabled(v.c, p.entry)
@@ -733,15 +762,21 @@ impl AutomationEngine {
                 return Ok(self.reward(v, marker, entry, claim));
             }
             if let Some(hit) = claim {
+                // During an entrance animation only the owner's marker can authorize a claim.
+                // A legacy jar icon can also appear before the emerged cat's title.
+                if self
+                    .pending
+                    .is_some_and(|p| matches!(p.entry, OFFLINE_ENTRY | JAR_ENTRY))
+                {
+                    return Ok(None);
+                }
                 if v.visible("jar_fairy")? {
                     self.pending = None;
                 } else if let Some(p) = self.pending.filter(|p| p.entry == "double_reward") {
                     // Optional legacy event has no dedicated reward page marker.
                     return Ok(self.reward(v, "claim_reward", p.entry, Some(hit)));
                 } else {
-                    // A button can fade in before the offline title. Keep waiting for
-                    // its owner; the entry alone never authorizes a reward click.
-                    self.pending = self.pending.filter(|p| p.entry == OFFLINE_ENTRY);
+                    self.pending = None;
                     return Ok(None);
                 }
             }
@@ -809,15 +844,26 @@ impl AutomationEngine {
                 return Ok(None);
             }
         }
+        // A successful tab switch can briefly hide both page titles. Preserve this
+        // visit's claims and don't click through the transition to an underlying HUD.
+        if self.panel.is_some_and(|p| {
+            p.id == "task_marker" && p.switched && p.closes == 0 && !p.settled(v.now, PANEL_SETTLE)
+        }) {
+            v.task_page_visible = true;
+            return Ok(None);
+        }
         self.panel = None;
         if let Some(p) = self.pending {
-            // Re-evaluate the top HUD entry even during a lower-priority follow-up. All
+            // Only higher-ranked reward entries can replace an active follow-up. All
             // interactive pages, modal owners and orphan buttons were tested above.
             let sidebar = matches!(p.entry, "frog_prince" | "butterfly" | "event_snail");
-            if p.entry != OFFLINE_ENTRY
-                && let Some(action) = self.hud_action(v, OFFLINE_ENTRY)?
-            {
-                return Ok(Some(action));
+            for entry in [OFFLINE_ENTRY, JAR_ENTRY] {
+                if entry == p.entry {
+                    break;
+                }
+                if let Some(action) = self.hud_action(v, entry)? {
+                    return Ok(Some(action));
+                }
             }
             if sidebar
                 && v.now.saturating_duration_since(p.last) >= CAMERA_PAN_SETTLE
@@ -862,6 +908,11 @@ impl AutomationEngine {
             return Ok(None);
         }
         for id in HUD {
+            // The emerged cat and the unopened jar share screen space on client12.
+            // Cooling down or waiting for its button must never re-summon the cat.
+            if id == JAR_ENTRY && (owner.is_some() || claim.is_some()) {
+                continue;
+            }
             if let Some(action) = self.hud_action(v, id)? {
                 return Ok(Some(action));
             }
@@ -908,6 +959,9 @@ impl AutomationEngine {
         Ok(action)
     }
     fn ready<D: ?Sized>(&self, v: &View<'_, D>, id: &'static str) -> bool {
+        if id == "daily_mission" && self.daily_reopen_at.is_some_and(|at| v.now < at) {
+            return false;
+        }
         self.history
             .get(id)
             .is_none_or(|last| v.now.saturating_duration_since(*last) >= cooldown(v.c, id))
@@ -968,6 +1022,7 @@ impl AutomationEngine {
         marker: &'static str,
     ) -> Result<Option<Action>> {
         self.pending = None;
+        v.task_page_visible = task_page(marker);
         let p = self.open_panel(marker, v.now);
         if marker == "mail_marker" {
             if enabled(v.c, "mail_banner")
@@ -1860,6 +1915,141 @@ mod tests {
         assert_eq!(r.action(2000, &scene)?.kind, ActionKind::RapidTap);
         assert_eq!(r.tick(9999, &[OFFLINE_ENTRY])?, None);
         assert_eq!(r.action(10000, &scene)?.id, OFFLINE_ENTRY);
+        Ok(())
+    }
+
+    #[test]
+    fn jar_preempts_sidebar_but_yields_to_offline_entry_and_waits_for_owner() -> Result<()> {
+        let mut r = Rig::default();
+        r.grant();
+        assert_eq!(HUD[..2], [OFFLINE_ENTRY, JAR_ENTRY]);
+        assert_eq!(r.action(0, &["frog_prince"])?.id, "frog_prince");
+        let ordinary = &HUD[1..];
+        r.rejected(900, ordinary, JAR_ENTRY);
+        assert!(r.engine.pending.is_none());
+        assert_eq!(r.action(901, ordinary)?.id, JAR_ENTRY);
+        assert_eq!(r.tick(1000, &["claim_reward", "upgrade"])?, None);
+        assert!(r.engine.pending.is_some_and(|p| p.entry == JAR_ENTRY));
+        assert_eq!(r.tick(2000, ordinary)?, None);
+        assert_eq!(r.action(2100, &HUD)?.id, OFFLINE_ENTRY);
+        assert_eq!(r.tick(4099, ordinary)?, None);
+        assert!(r.engine.pending.is_some_and(|p| p.entry == OFFLINE_ENTRY));
+        assert_eq!(
+            r.action(4100, &["collect_dishes"])?.kind,
+            ActionKind::RapidTap
+        );
+
+        let mut r = Rig::default();
+        r.grant();
+        assert_eq!(r.action(0, &[OFFLINE_ENTRY, JAR_ENTRY])?.id, OFFLINE_ENTRY);
+        assert_eq!(r.tick(1999, &[JAR_ENTRY])?, None);
+        assert_eq!(r.action(2000, &[JAR_ENTRY])?.id, JAR_ENTRY);
+        assert_eq!(r.tick(4499, &["jar_claim_reward", "upgrade"])?, None);
+        assert_eq!(r.action(4500, &["upgrade"])?.id, "upgrade");
+        Ok(())
+    }
+
+    #[test]
+    fn jar_summon_claim_and_gates_never_resummon_over_visible_owner() -> Result<()> {
+        let scene = [JAR_ENTRY, "collect_dishes"];
+        let cat = ["jar_reward_marker", JAR_ENTRY, "jar_claim_reward"];
+        for (pass, master, jar) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut r = Rig::default();
+            r.c.privileges.ad_free_pass = pass;
+            r.c.features.auto_random_events = master;
+            r.c.random_events.jar_fairy = jar;
+            assert_eq!(r.action(0, &scene)?.kind, ActionKind::RapidTap);
+            assert_eq!(r.tick(1, &cat)?, None);
+        }
+        let mut r = Rig::default();
+        r.grant();
+        assert_eq!(r.action(0, &scene)?.id, JAR_ENTRY);
+        assert_eq!(r.tick(100, &[JAR_ENTRY, "jar_claim_reward"])?, None);
+        assert_eq!(
+            r.tick(150, &["claim_reward", "jar_fairy", JAR_ENTRY, "upgrade"])?,
+            None
+        );
+        assert!(r.engine.pending.is_some_and(|p| p.entry == JAR_ENTRY));
+        r.rejected(200, &cat, "jar_claim_reward");
+        assert!(r.engine.pending.is_none());
+        assert_eq!(r.action(201, &cat)?.id, "jar_claim_reward");
+        // Entry cooldown has expired, but the ten seconds since the claim have not.
+        assert_eq!(r.tick(10000, &cat)?, None);
+        assert_eq!(r.tick(11000, &[JAR_ENTRY, "jar_reward_marker"])?, None);
+        assert_eq!(
+            r.action(11001, &[JAR_ENTRY, "jar_reward_marker", "claim_reward"])?
+                .id,
+            "claim_reward"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn task_reopen_deadline_starts_at_accepted_close_across_both_tabs() -> Result<()> {
+        for claimed_on in [None, Some("task_marker"), Some("achievement_marker")] {
+            let mut r = Rig::default();
+            assert_eq!(r.action(0, &["daily_mission"])?.id, "daily_mission");
+            let daily_claim = ["task_marker", "task_claim"];
+            r.rejected(100, &daily_claim, "task_claim");
+            if claimed_on == Some("task_marker") {
+                assert_eq!(r.action(101, &daily_claim)?.id, "task_claim");
+                assert_eq!(r.tick(350, &["task_claim"])?, None);
+            }
+            let switch = ["task_marker", "achievement_tab"];
+            r.rejected(1100, &switch, "achievement_tab");
+            assert_eq!(r.action(1101, &switch)?.id, "achievement_tab");
+            assert_eq!(
+                r.tick(1200, &["upgrade"])?,
+                None,
+                "an unlabelled tab-transition frame must not end the visit"
+            );
+            if claimed_on == Some("achievement_marker") {
+                assert_eq!(
+                    r.action(2200, &["achievement_marker", "task_claim"])?.id,
+                    "task_claim"
+                );
+            }
+            let empty = ["achievement_marker"];
+            r.rejected(4000, &empty, "achievement_marker");
+            assert!(r.engine.daily_reopen_at.is_none());
+            let plan = r.plan(4001, &empty)?;
+            backdrop(plan.action());
+            let close_ms = 5000;
+            r.engine
+                .finish_at(plan, Ok(()), r.start + Duration::from_millis(close_ms))?;
+            r.engine.reset_context();
+            let delay_ms = if claimed_on.is_some() { 10_000 } else { 60_000 };
+            assert_eq!(r.tick(close_ms + delay_ms - 1, &["daily_mission"])?, None);
+            assert_eq!(
+                r.action(close_ms + delay_ms, &["daily_mission"])?.id,
+                "daily_mission"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_departed_or_reset_task_visit_cannot_credit_the_next_empty_close() -> Result<()> {
+        for departure in ["reset", "hud", "ad_marker", "mail_marker"] {
+            let mut r = Rig::default();
+            assert_eq!(
+                r.action(0, &["achievement_marker", "task_claim"])?.id,
+                "task_claim"
+            );
+            match departure {
+                "reset" => r.engine.reset_context(),
+                "hud" => assert_eq!(r.tick(1000, &[])?, None),
+                "mail_marker" => r.rejected(1000, &[departure, "mail_claim_all"], "mail_claim_all"),
+                _ => assert_eq!(r.tick(1000, &[departure])?, None),
+            }
+            backdrop(r.action(2000, &["task_marker"])?);
+            assert_eq!(r.tick(12000, &["daily_mission"])?, None, "{departure}");
+            assert_eq!(r.action(62000, &["daily_mission"])?.id, "daily_mission");
+        }
         Ok(())
     }
 
