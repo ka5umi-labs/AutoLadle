@@ -10,6 +10,23 @@ pub struct Rect {
     pub height: u32,
 }
 
+impl Rect {
+    /// Half-open; subtract only after checking the lower edge (including at u32::MAX).
+    pub fn contains(self, x: u32, y: u32) -> bool {
+        x >= self.x && y >= self.y && x - self.x < self.width && y - self.y < self.height
+    }
+    /// From cropped game canvas to raw client pixels. A partial or stale rectangle
+    /// is rejected, not clipped onto the chrome or an unrelated control.
+    pub fn to_client(self, chrome_top: u32, width: u32, height: u32) -> Option<Self> {
+        let y = self.y.checked_add(chrome_top)?;
+        (self.width != 0
+            && self.height != 0
+            && self.x.checked_add(self.width)? <= width
+            && y.checked_add(self.height)? <= height)
+            .then_some(Self { y, ..self })
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub enum Anchor {
     TopLeft,

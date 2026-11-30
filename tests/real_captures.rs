@@ -25,17 +25,16 @@ const BUTTERFLY: u8 = 31;
 const MAIL: u8 = 32;
 const FEED: u8 = 33;
 const PLAY: u8 = 34;
-// The upper boundary exercises all seven reward images, both mailboxes and
-// both cat pages, plus two busy HUD negatives (including the flying entities).
-const BOUNDARY: &[u8] = &[
-    2, 8, 10, 11, 12, 17, 28, 29, SNAIL, BUTTERFLY, MAIL, FEED, PLAY,
-];
+const RECIPE: u8 = 35;
+// Integer per mille: 102.5% must not be truncated to 102% or 103%.
+const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
     (SNAIL, "client-1796020027313978700.png"),
     (BUTTERFLY, "client-1796020086291571400.png"),
     (MAIL, "client-1796018559185692800.png"),
     (FEED, "client-1796020059541202100.png"),
     (PLAY, "client-1796020040140477200.png"),
+    (RECIPE, "client-1796029206527273800.png"),
 ];
 fn filename(n: u8) -> String {
     if n == 1 {
@@ -235,14 +234,14 @@ const LABELS: &[Label] = &[
     label("camera_preview", &[25, 26], (45, 891, 112, 976)),
     label("task_claim", &[20, 22], (365, 274, 449, 720)),
     label("achievement_tab", &[20, 21], (261, 213, 463, 264)),
-    label("recipe_upgrade_btn", &[18], (307, 784, 468, 846)),
+    label("recipe_upgrade_btn", &[18, RECIPE], (307, 784, 468, 846)),
     label("mail_claim_all", &[17, MAIL], (185, 711, 338, 774)),
     label("store_marker", &[14, 15], (48, 209, 241, 266)),
     label("settings_marker", &[16], (80, 215, 448, 617)),
     label("event_popup_marker", &[1], (67, 247, 448, 904)),
     label("task_marker", &[20, 21], (60, 213, 264, 262)),
     label("achievement_marker", &[22, 23], (260, 213, 463, 262)),
-    label("recipe_marker", &[18, 19], (165, 742, 362, 786)),
+    label("recipe_marker", &[18, 19, RECIPE], (165, 742, 362, 786)),
     label("mail_marker", &[17, MAIL], (259, 242, 439, 289)),
     label("frog_reward_marker", &[8], (180, 437, 341, 503)),
     label(
@@ -331,16 +330,27 @@ fn area(n: u8, l: &Label) -> BoxPx {
         (BUTTERFLY, "claim_reward") => (202, 567, 334, 620),
         (SNAIL, "snail_reward_marker") => (193, 447, 344, 491),
         (BUTTERFLY, "butterfly_reward_marker") => (244, 508, 292, 537),
+        (RECIPE, "recipe_marker") => (174, 765, 364, 805),
+        (RECIPE, "recipe_upgrade_btn") => (320, 813, 467, 864),
         (MAIL, "mail_marker") => (268, 252, 449, 296),
         (MAIL, "mail_claim_all") => (197, 740, 347, 786),
         _ => l.area,
     }
 }
-fn scaled(f: &FrameBuffer, pct: u32) -> Result<FrameBuffer> {
+// Insets measured independently on the raw PNGs. Detection may use the glyph
+// on the left; the complete clickable rectangle must land in the button core.
+fn recipe_core(n: u8) -> BoxPx {
+    if n == RECIPE {
+        (368, 820, 419, 858)
+    } else {
+        (357, 801, 410, 837)
+    }
+}
+fn scaled(f: &FrameBuffer, permille: u32) -> Result<FrameBuffer> {
     let src = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(f.width, f.height, &f.rgba[..])
         .ok_or_else(|| problem("bad source RGBA"))?;
-    let w = (f.width * pct + 50) / 100;
-    let h = (f.height * pct + 50) / 100;
+    let w = (f.width * permille + 500) / 1000;
+    let h = (f.height * permille + 500) / 1000;
     let resized = image::imageops::resize(&src, w, h, image::imageops::FilterType::Triangle);
     let mut out = FrameBuffer {
         width: w,
@@ -360,20 +370,18 @@ fn original_point(x: u32, y: u32, f: &FrameBuffer, original: &FrameBuffer) -> (u
     )
 }
 // Each scale has its own calibration/cache; private PNGs stay decoded only once.
-fn inspect_scale(frames: &Frames, pct: u32) -> Result<(usize, usize, Vec<String>)> {
+fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<String>)> {
     let mut cache = stock_cache(Path::new(ROOT))?;
     let mut mistakes = Vec::new();
     let mut positives = 0;
     let mut negatives = 0;
     for (&n, original) in frames {
-        if pct == 125 && !BOUNDARY.contains(&n) {
-            continue;
-        }
+        let pct = f64::from(permille) / 10.;
         let resized;
-        let frame = if pct == 100 {
+        let frame = if permille == 1000 {
             original
         } else {
-            resized = scaled(original, pct)?;
+            resized = scaled(original, permille)?;
             &resized
         };
         cache.prepare(frame.width, frame.height)?;
@@ -418,12 +426,19 @@ fn inspect_scale(frames: &Frames, pct: u32) -> Result<(usize, usize, Vec<String>
                 }
                 if matches!(
                     l.id,
-                    "claim_reward"
+                    "recipe_upgrade_btn"
+                        | "recipe_book"
+                        | "claim_reward"
                         | "jar_claim_reward"
                         | "cat_feed_x2"
                         | "cat_feed_normal"
                         | "mail_claim_all"
                 ) {
+                    let bounds = match l.id {
+                        "recipe_upgrade_btn" => recipe_core(n),
+                        "recipe_book" => (388, 836, 423, 873),
+                        _ => bounds,
+                    };
                     let (x1, y1) = original_point(action.x, action.y, frame, original);
                     let (x2, y2) = original_point(
                         action.x + action.width - 1,
@@ -451,11 +466,11 @@ fn real_corpus_recognition_and_click_geometry() -> Result<()> {
     std::thread::scope(|scope| -> Result<()> {
         let mut jobs = Vec::new();
         let frames = corpus.frames;
-        for pct in [100, 80, 120, 125] {
+        for permille in SCALES {
             jobs.push(
                 std::thread::Builder::new()
-                    .name(format!("matrix-{pct}"))
-                    .spawn_scoped(scope, move || inspect_scale(frames, pct))?,
+                    .name(format!("matrix-{permille}"))
+                    .spawn_scoped(scope, move || inspect_scale(frames, permille))?,
             );
         }
         for job in jobs {
@@ -470,12 +485,7 @@ fn real_corpus_recognition_and_click_geometry() -> Result<()> {
     })?;
     assert_eq!(
         positives + negatives,
-        (3 * corpus.frames.len()
-            + BOUNDARY
-                .iter()
-                .filter(|n| corpus.frames.contains_key(n))
-                .count())
-            * LABELS.len()
+        SCALES.len() * corpus.frames.len() * LABELS.len()
     );
     writeln!(
         io::stderr().lock(),
@@ -1059,15 +1069,18 @@ fn reported_live_pages_route_to_the_correct_control_at_each_scale() -> Result<()
         return Ok(());
     };
     for &(n, name) in OPTIONAL {
+        if n == RECIPE {
+            continue; // Covered together with client18/19 in the recipe action replay.
+        }
         let Some(original) = corpus.frames.get(&n) else {
             continue;
         };
-        for pct in [100, 80, 120, 125] {
+        for permille in SCALES {
             let resized;
-            let f = if pct == 100 {
+            let f = if permille == 1000 {
                 original
             } else {
-                resized = scaled(original, pct)?;
+                resized = scaled(original, permille)?;
                 &resized
             };
             corpus.cache.prepare(f.width, f.height)?;
@@ -1092,6 +1105,7 @@ fn reported_live_pages_route_to_the_correct_control_at_each_scale() -> Result<()
                     )
                 };
                 let action = tick(0)?;
+                let pct = f64::from(permille) / 10.;
                 let ctx = format!("{name} @ {pct}% pass={pass} event_on={event_on}");
                 if n == PLAY {
                     assert_eq!(action, None, "{ctx}: never touch a toy or its backdrop");
@@ -1148,6 +1162,68 @@ fn reported_live_pages_route_to_the_correct_control_at_each_scale() -> Result<()
                         "{ctx}: fourth reward click"
                     );
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn recipe_panel_dispatch_targets_the_button_core_never_the_grey_control() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut config = isolated();
+    config.features.auto_recipe_upgrade = true;
+    for n in [18, 19, RECIPE] {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        for permille in SCALES {
+            let resized;
+            let f = if permille == 1000 {
+                original
+            } else {
+                resized = scaled(original, permille)?;
+                &resized
+            };
+            corpus.cache.prepare(f.width, f.height)?;
+            let mut engine = AutomationEngine::new();
+            let ctx = format!("{} @ {}%", filename(n), f64::from(permille) / 10.);
+            let a = observe(&mut engine, &config, f, &corpus.cache, Instant::now())?
+                .ok_or_else(|| problem(format!("{ctx}: recipe panel did not dispatch")))?;
+            if n == 19 {
+                assert!(
+                    corpus.cache.detect("recipe_upgrade_btn", f).is_none(),
+                    "{ctx}: grey control accepted"
+                );
+                assert_eq!(
+                    a.kind,
+                    ActionKind::ClickBackdrop,
+                    "{ctx}: grey upgrade clicked"
+                );
+                continue;
+            }
+            assert_eq!(
+                (a.kind, a.id),
+                (ActionKind::Click, "recipe_upgrade_btn"),
+                "{ctx}"
+            );
+            let r = a.bounds;
+            assert!(r.width > 0 && r.height > 0, "{ctx}: empty action bounds");
+            // State-machine actions are game pixels, NOT Windows client receipts.
+            // Compare both corners and the actual sampled tap to the raw screenshot.
+            for (x, y) in [
+                (r.x, r.y),
+                (r.x + r.width - 1, r.y + r.height - 1),
+                (a.x, a.y),
+            ] {
+                let (raw_x, raw_y) = original_point(x, y, f, original);
+                assert!(
+                    inside(recipe_core(n), raw_x, raw_y),
+                    "{ctx}: action {a:?} gives raw ({raw_x},{raw_y}) outside {:?}",
+                    recipe_core(n)
+                );
             }
         }
     }

@@ -191,6 +191,7 @@ struct View<'a, D: ?Sized> {
     // Observations survive input rejection, unlike counters for submitted actions.
     previous_notice: Option<EpisodeNotice>,
     current_notice: Option<EpisodeNotice>,
+    orphan_child: Option<&'static str>,
     cooldown_on_success: Option<&'static str>,
 }
 impl<D: VisionDetector + ?Sized> View<'_, D> {
@@ -301,6 +302,7 @@ pub struct AutomationEngine {
     panel: Option<Panel>,
     history: HashMap<&'static str, Instant>,
     last_notice: Option<EpisodeNotice>,
+    last_orphan: Option<&'static str>,
     warned: HashSet<&'static str>,
 }
 impl AutomationEngine {
@@ -313,6 +315,7 @@ impl AutomationEngine {
         self.pending = None;
         self.panel = None;
         self.last_notice = None;
+        self.last_orphan = None;
     }
 
     pub fn step_from_source(
@@ -355,12 +358,14 @@ impl AutomationEngine {
             chrome_known,
             previous_notice: self.last_notice,
             current_notice: None,
+            orphan_child: None,
             cooldown_on_success: None,
         };
         // Snapshot only the single small episode, never clone the cooldown or warning maps.
         let previous_panel = self.panel;
         let decision = self.decide(&mut v)?;
         self.last_notice = v.current_notice;
+        self.last_orphan = v.orphan_child;
         let Some(a) = decision else {
             return Ok(None);
         };
@@ -643,6 +648,29 @@ impl AutomationEngine {
                 } else {
                     None
                 });
+            }
+        }
+        // All known panel owners have already been checked on this frame. Probe their
+        // children only on the fall-through path, never twice on a recognized panel.
+        // A lingering button is evidence *against* a HUD tap, not permission to claim.
+        for (child, owners) in [
+            ("recipe_upgrade_btn", "recipe_marker"),
+            ("task_claim", "task_marker / achievement_marker"),
+            ("mail_claim_all", "mail_marker"),
+        ] {
+            if v.visible(child)? {
+                if self.last_orphan != Some(child) {
+                    v.notice(
+                        child,
+                        &format!(
+                            "已识别子按钮，但未命中父面板标识 {owners}；本帧不点击按钮或底层场景"
+                        ),
+                    );
+                }
+                v.orphan_child = Some(child);
+                self.pending = None;
+                // Do not reset the last panel's retry counters on a marker dropout.
+                return Ok(None);
             }
         }
         self.panel = None;
@@ -1159,23 +1187,74 @@ mod tests {
         assert_eq!(r.action(71_000, &["upgrade"])?.id, "upgrade");
         Ok(())
     }
+    struct Notices<'a> {
+        ids: &'a [&'static str],
+        seen: Vec<String>,
+    }
+    impl VisionDetector for Notices<'_> {
+        fn notice(&mut self, message: &str) {
+            self.seen.push(message.to_owned());
+        }
+        fn detect(&mut self, _: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
+            Ok(self.ids.contains(&id).then_some(Detection {
+                rect: HIT,
+                requires_ad_free: false,
+            }))
+        }
+    }
+    #[test]
+    fn orphan_work_buttons_veto_input_and_rearm_after_resolution_or_departure() -> Result<()> {
+        for (parent, child) in [
+            ("recipe_marker", "recipe_upgrade_btn"),
+            ("task_marker", "task_claim"),
+            ("achievement_marker", "task_claim"),
+            ("mail_marker", "mail_claim_all"),
+        ] {
+            let mut r = Rig::default();
+            r.grant();
+            assert_eq!(r.action(0, &["frog_prince"])?.id, "frog_prince");
+            let orphan: &[&str] = &[child, "upgrade", "frog_entity"];
+            let owned: &[&str] = &[parent, child, "upgrade"];
+            for (ms, ids, expected_action, should_notify) in [
+                (900, orphan, None, true), // Veto even a pending entity follow-up.
+                (901, orphan, None, false),
+                (902, owned, Some(child), false),
+                (903, orphan, None, true), // Missing again after a verified owner.
+                (904, owned, None, false), // Dropout did not reset the panel cooldown.
+                (3000, owned, Some(child), false),
+                (3001, orphan, None, true),
+                (3002, &["upgrade"], Some("upgrade"), false), // Usual HUD resumes.
+                (3003, orphan, None, true),
+            ] {
+                let mut d = Notices {
+                    ids,
+                    seen: Vec::new(),
+                };
+                let count = r.inputs.0.len();
+                let action = r.engine.step(
+                    &r.c,
+                    &r.frame,
+                    &mut d,
+                    &mut r.inputs,
+                    r.start + Duration::from_millis(ms),
+                )?;
+                assert_eq!(action.map(|a| a.id), expected_action, "{parent} at {ms}");
+                assert_eq!(r.inputs.0.len() - count, usize::from(action.is_some()));
+                assert_eq!(d.seen.len(), usize::from(should_notify), "{parent} at {ms}");
+                if let Some(message) = d.seen.first() {
+                    assert!(
+                        [child, parent, "522×930"]
+                            .iter()
+                            .all(|text| message.contains(text)),
+                        "{message}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
     #[test]
     fn episode_notices_include_canvas_and_rearm_only_after_leaving() -> Result<()> {
-        struct Notices<'a> {
-            ids: &'a [&'static str],
-            seen: Vec<String>,
-        }
-        impl VisionDetector for Notices<'_> {
-            fn notice(&mut self, message: &str) {
-                self.seen.push(message.to_owned());
-            }
-            fn detect(&mut self, _: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
-                Ok(self.ids.contains(&id).then_some(Detection {
-                    rect: HIT,
-                    requires_ad_free: false,
-                }))
-            }
-        }
         let mut r = Rig::default();
         r.grant();
         let mut d = Notices {

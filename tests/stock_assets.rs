@@ -32,8 +32,11 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
         "stock manifest must ship all 40 IDs"
     );
     for (width, height) in [(521, 926), (522, 930), (535, 953)] {
-        for pct in [80, 100, 120, 125] {
-            let (w, h) = ((width * pct + 50) / 100, (height * pct + 50) / 100);
+        for permille in [800, 1000, 1025, 1200, 1250] {
+            let (w, h) = (
+                (width * permille + 500) / 1000,
+                (height * permille + 500) / 1000,
+            );
             cache.prepare(w, h)?;
             for item in &catalog.templates {
                 assert!(

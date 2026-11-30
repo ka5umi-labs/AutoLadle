@@ -16,7 +16,7 @@ min_saturation = 0.07
 [[templates]]
 id = "collect_dishes"
 file = "collect_dishes.png"
-threshold = 0.86
+threshold = 0.85
 requires_ad_free = false
 roi = { anchor = "BottomCenter", x = 0.0000000000, y = 0.0000000000, width = 0.9846743295, height = 0.0247311828 }
 min_saturation = 0.46
@@ -100,7 +100,7 @@ min_saturation = 0.12
 [[templates]]
 id = "hot_air_balloon"
 file = "hot_air_balloon.png"
-threshold = 0.92
+threshold = 0.90
 requires_ad_free = false
 roi = { anchor = "FullNormalized", x = 0.0000000000, y = 0.0408602151, width = 1.0000000000, height = 0.7182795699 }
 min_saturation = 0.30
@@ -204,7 +204,9 @@ click_offset_y = -10
 [[templates]]
 id = "recipe_marker"
 file = "recipe_marker.png"
-threshold = 0.84
+# client18.png: canvas (243,696,57,25); short fixed heading avoids accumulated glyph drift.
+variants = ["recipe_marker_compact.png"]
+threshold = 0.87
 roi = { anchor = "Center", x = 0.00000000, y = 0.26075269, width = 0.37164751, height = 0.07419355 }
 
 # 底部青绿色推荐升级钮中的闪电，不含价格数字。
@@ -212,6 +214,8 @@ roi = { anchor = "Center", x = 0.00000000, y = 0.26075269, width = 0.37164751, h
 [[templates]]
 id = "recipe_upgrade_btn"
 file = "recipe_upgrade_btn.png"
+# Detect the lightning glyph; tap the center of the button, not the changing price.
+click_offset_x = 25
 threshold = 0.88
 roi = { anchor = "Center", x = 0.20114943, y = 0.32043011, width = 0.15708812, height = 0.07311828 }
 min_saturation = 0.28

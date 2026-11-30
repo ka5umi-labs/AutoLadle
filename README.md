@@ -53,7 +53,15 @@ cargo run --release --example score_capture -- captures/client-17960200273139787
 cargo run --release --example score_capture -- captures/client-1796020086291571400.png --scale 0.8 butterfly_reward_marker claim_reward
 ```
 
-五张报告图的原始分数、插值对照与成本测量见 `docs/reward-calibration.md`。`accepted_zncc` 是通过所有门槛的实际匹配分数，不是概率；`-` 表示没有候选通过，而非得分为零。`canvas_rect` 是去掉标题栏后的匹配框，不是发送输入的客户区坐标。缩放参数只影响该次离线回放。
+五张报告图的原始分数、插值对照与成本测量见 `docs/reward-calibration.md`。`accepted_zncc` 是通过所有门槛的实际匹配分数，不是概率；`-` 表示没有候选通过，而非得分为零。`canvas_rect` 是去掉标题栏后的识别框；`action_canvas_rect` 是应用裁框和点击偏移后的画布框，`action_client_rect` 是原生尺寸加回本帧白栏后的客户区框（合成缩放时为 `-`）。标记的框仅用于诊断，不表示应点击标记。食谱面板与按钮坐标实例见 `docs/recipe-calibration.md`。缩放参数只影响该次离线回放。
+
+遇到研究食谱页“看见按钮但鼠标未移”的情况，可先回放：
+
+```powershell
+cargo run --release --example score_capture -- captures/client-1796029206527273800.png recipe_marker recipe_upgrade_btn
+```
+
+菜单归属未知时，引擎不会仅凭升级或领取按钮发送输入；连续同一异常仅提示一次子 ID、缺失的面板及画布尺寸。恢复识别后自动按有效面板处理。
 
 ## 联机排查：只移动不点、邮箱不动
 
@@ -74,6 +82,6 @@ cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
 
-回归测试进行离线像素匹配和动作记录，不向游戏发送输入。`captures/` 存在时验证完整 28 张编号 PNG（`client.png` 到 `client29.png`，不含 `client27.png`），并按文件是否存在分别纳入五张 535×1008 报告图；真图还会缩放回放，包含非领奖页拒识和实体落点检查；没有该目录的 CI 跳过实机样本，仍运行合成图、状态机和标准模板完整性测试。所有坐标/红点/遮罩检查针对特定样本集，不能视为对其他活动皮肤、分辨率或设备的零误报保证。
+回归测试进行离线像素匹配和动作记录，不向游戏发送输入。`captures/` 存在时验证完整 28 张编号 PNG（`client.png` 到 `client29.png`，不含 `client27.png`），并按文件是否存在分别纳入六张 535×1008 报告图；真图还会缩放回放，包含非领奖页拒识和实体落点检查；没有该目录的 CI 跳过实机样本，仍运行合成图、状态机和标准模板完整性测试。所有坐标/红点/遮罩检查针对特定样本集，不能视为对其他活动皮肤、分辨率或设备的零误报保证。
 
 

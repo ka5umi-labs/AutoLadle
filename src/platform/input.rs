@@ -2,7 +2,7 @@ use super::{
     api, fail,
     window::{WindowInfo, checked_hwnd, geometry},
 };
-use crate::error::Result;
+use crate::{error::Result, vision::roi::Rect};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -15,6 +15,22 @@ use windows::Win32::{
 
 #[derive(Debug)]
 pub struct Win32InputController;
+
+/// Requested point and allowed landing rectangle, both in physical client pixels.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClientTarget {
+    pub x: u32,
+    pub y: u32,
+    pub bounds: Rect,
+}
+impl ClientTarget {
+    fn check(self, point: (u32, u32)) -> Result<()> {
+        if !self.bounds.contains(point.0, point.1) {
+            return Err(fail("Pointer outside the verified action rectangle"));
+        }
+        Ok(())
+    }
+}
 
 /// A tap submitted to the OS (not an acknowledgement from the game).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +191,34 @@ impl Win32InputController {
         window: &WindowInfo,
         require_foreground: bool,
     ) -> Result<InputReceipt> {
+        Self::act_bounded(
+            ClientTarget {
+                x,
+                y,
+                bounds: Rect {
+                    x: 0,
+                    y: 0,
+                    width: window.client_width,
+                    height: window.client_height,
+                },
+            },
+            duration,
+            smooth_steps,
+            cancellation,
+            window,
+            require_foreground,
+        )
+    }
+    pub(crate) fn act_bounded(
+        destination: ClientTarget,
+        duration: Duration,
+        smooth_steps: u32,
+        cancellation: &AtomicBool,
+        window: &WindowInfo,
+        require_foreground: bool,
+    ) -> Result<InputReceipt> {
+        let (x, y) = (destination.x, destination.y);
+        destination.check((x, y))?;
         check_cancel(cancellation)?;
         let hwnd = checked_hwnd(window, require_foreground)?;
         let origin = client_origin(hwnd, window)?;
@@ -227,6 +271,7 @@ impl Win32InputController {
             }
             let client =
                 client_position(actual, origin, window.client_width, window.client_height)?;
+            destination.check(client)?;
             hit(hwnd, actual)?;
             check_cancel(cancellation)?;
             Ok(client)
@@ -266,6 +311,37 @@ impl Win32InputController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tolerance_does_not_expand_action_bounds_into_adjacent_control() -> Result<()> {
+        let canvas = Rect {
+            x: 383,
+            y: 769,
+            width: 21,
+            height: 28,
+        };
+        let b = canvas
+            .to_client(55, 535, 1008)
+            .ok_or_else(|| fail("bad fixture"))?;
+        let t = ClientTarget {
+            x: b.x,
+            y: b.y,
+            bounds: b,
+        };
+        let origin = POINT { x: -400, y: -20 };
+        let intended = POINT { x: -17, y: 804 };
+        let accepted = POINT { x: -16, y: 805 };
+        let rejected = POINT { x: -18, y: 804 };
+        assert!(near_target(accepted, intended) && near_target(rejected, intended));
+        t.check(client_position(accepted, origin, 535, 1008)?)?;
+        assert!(
+            t.check(client_position(rejected, origin, 535, 1008)?)
+                .is_err()
+        );
+        assert!(t.check((b.x + b.width, b.y)).is_err());
+        assert!(canvas.to_client(u32::MAX, 535, 1008).is_none());
+        assert!(canvas.to_client(55, 535, 820).is_none());
+        Ok(())
+    }
     #[test]
     fn pointer_tolerance_is_two_pixels_per_axis_even_at_extremes() {
         let end = POINT { x: -50, y: 20 };

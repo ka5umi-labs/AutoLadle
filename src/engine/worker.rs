@@ -11,7 +11,7 @@ use crate::{
     platform::{
         capture::FrameCapturer,
         hotkey::{HotkeyAction, HotkeyThread},
-        input::{InputReceipt, Win32InputController},
+        input::{ClientTarget, InputReceipt, Win32InputController},
         window::{WindowInfo, WindowLocator, resize_client_area},
     },
     vision::{FrameBuffer, template::TemplateCache},
@@ -261,9 +261,20 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                     y,
                 ));
             }
-            let receipt = Win32InputController::act(
-                x,
-                client_y,
+            let bounds = action
+                .bounds
+                .to_client(
+                    self.chrome_top_px,
+                    self.window.client_width,
+                    self.window.client_height,
+                )
+                .ok_or_else(|| context(AppError::Platform("点击框超出本帧客户区".into()), x, y))?;
+            let receipt = Win32InputController::act_bounded(
+                ClientTarget {
+                    x,
+                    y: client_y,
+                    bounds,
+                },
                 Duration::from_millis(action.hold_ms.unwrap_or(0)),
                 if i == 0 && c.anti_detect.smooth_move {
                     c.anti_detect.smooth_move_steps

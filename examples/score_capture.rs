@@ -2,7 +2,7 @@
 use autoladle::{
     config::AppConfig,
     error::{AppError, Result},
-    vision::{FrameBuffer, template::TemplateCache},
+    vision::{FrameBuffer, roi::Rect, template::TemplateCache},
 };
 use image::{
     ImageReader, Limits, RgbaImage,
@@ -60,6 +60,9 @@ fn open_canvas(path: &Path, scale: f64) -> Result<(FrameBuffer, u32)> {
     }
     Ok((f, top))
 }
+fn format_rect(r: Rect) -> String {
+    format!("{},{} {}x{}", r.x, r.y, r.width, r.height)
+}
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = PathBuf::from(args.next().ok_or_else(|| AppError::Config(USAGE.into()))?);
@@ -100,7 +103,7 @@ fn main() -> Result<()> {
         f.width,
         f.height
     );
-    println!("id\tthreshold\taccepted_zncc\tcanvas_rect");
+    println!("id\tthreshold\taccepted_zncc\tcanvas_rect\taction_canvas_rect\taction_client_rect");
     for entry in catalog.templates {
         if !ids.is_empty() && !ids.contains(&entry.id) {
             continue;
@@ -108,12 +111,26 @@ fn main() -> Result<()> {
         let id = entry.id;
         let cutoff = entry.threshold;
         match cache.detect_scored(&id, &f) {
-            Some((r, value)) => println!(
-                "{id}\t{cutoff:.3}\t{value:.5}\t{},{} {}x{}",
-                r.x, r.y, r.width, r.height
-            ),
+            Some((r, value)) => {
+                let rect = cache
+                    .action_rect(&id, r)
+                    .ok_or_else(|| AppError::Config(format!("{id}: 无有效点击框")))?;
+                // A synthetic resize has no matching real client. Do not add the
+                // original toolbar height to coordinates in a different pixel space.
+                let client = if scale == 1.0 {
+                    rect.to_client(top, f.width, f.height + top)
+                        .map_or_else(|| "-".into(), format_rect)
+                } else {
+                    "-".into()
+                };
+                println!(
+                    "{id}\t{cutoff:.3}\t{value:.5}\t{}\t{}\t{client}",
+                    format_rect(r),
+                    format_rect(rect)
+                );
+            }
             None => println!(
-                "{id}\t{cutoff:.3}\t-\t{}",
+                "{id}\t{cutoff:.3}\t-\t{}\t-\t-",
                 if cache.is_ready(&id) {
                     "未过门槛"
                 } else {
