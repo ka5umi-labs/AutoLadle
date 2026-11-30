@@ -11,7 +11,10 @@ use super::anti_detect::sample_point;
 use crate::{
     config::{AppConfig, UpgradeMode},
     error::{AppError, Result},
-    vision::{FrameBuffer, roi::Rect},
+    vision::{
+        FrameBuffer,
+        roi::{Rect, first_dish_slot},
+    },
 };
 
 pub trait FrameSource {
@@ -44,6 +47,8 @@ pub enum ActionKind {
     HoldUntilGone,
     /// Executor must recheck cancellation, hit testing and the target between taps.
     Burst(u8),
+    /// One move to the first dish slot. Recheck the queue every four taps, at most 16 taps.
+    RapidTap,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -67,7 +72,10 @@ const CLAIM_SETTLE: Duration = Duration::from_millis(1500);
 const FOLLOW_TTL: Duration = Duration::from_secs(10);
 const PANEL_TTL: Duration = Duration::from_secs(35);
 const CLOSE_INTERVAL: Duration = Duration::from_millis(1200);
-const HUD: [&str; 12] = [
+const OFFLINE_ENTRY: &str = "offline_reward_entry";
+const OFFLINE_ENTRY_WAIT: Duration = Duration::from_secs(2);
+const HUD: [&str; 13] = [
+    OFFLINE_ENTRY,
     "hot_air_balloon",
     "camera_mission",
     "frog_prince",
@@ -96,6 +104,7 @@ fn ad_entry(id: &str) -> bool {
             | "butterfly"
             | "event_snail"
             | "jar_fairy"
+            | OFFLINE_ENTRY
             | "offline_reward"
             | "double_reward"
     )
@@ -110,7 +119,7 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
         "event_snail" => f.auto_random_events && e.event_snail,
         "jar_fairy" => f.auto_random_events && e.jar_fairy,
         "double_reward" => f.auto_random_events && e.double_reward,
-        "offline_reward" => f.auto_random_events && e.offline_reward,
+        "offline_reward" | OFFLINE_ENTRY => f.auto_random_events && e.offline_reward,
         "camera_mission" => f.auto_random_events && e.camera_mission,
         "recipe_bubble" => f.auto_random_events && e.recipe_bubble,
         "daily_mission" => f.auto_daily_tasks && (c.tasks.daily_mission || c.tasks.achievement),
@@ -311,7 +320,10 @@ impl PlannedAction {
     }
 
     fn commit(self, engine: &mut AutomationEngine, finished_at: Instant) -> Action {
-        let at = if self.action.kind == ActionKind::HoldUntilGone {
+        let at = if matches!(
+            self.action.kind,
+            ActionKind::HoldUntilGone | ActionKind::RapidTap
+        ) {
             finished_at.max(self.observed_at)
         } else {
             self.observed_at
@@ -462,7 +474,7 @@ impl AutomationEngine {
         self.finish_at(plan, result, Instant::now())
     }
 
-    /// A long hold's cooldown starts at release. Other actions retain their frame clock.
+    /// Long holds and tap batches start their cooldown at release.
     pub fn finish_at(
         &mut self,
         plan: PlannedAction,
@@ -610,7 +622,12 @@ impl AutomationEngine {
         v: &mut View<'_, D>,
     ) -> Result<Option<Action>> {
         if self.pending.is_some_and(|p| {
-            v.now.saturating_duration_since(p.started) >= FOLLOW_TTL
+            let ttl = if p.entry == OFFLINE_ENTRY {
+                OFFLINE_ENTRY_WAIT
+            } else {
+                FOLLOW_TTL
+            };
+            v.now.saturating_duration_since(p.started) >= ttl
                 || !enabled(v.c, p.entry)
                 || (ad_entry(p.entry) && !v.c.privileges.ad_free_pass)
         }) {
@@ -722,7 +739,9 @@ impl AutomationEngine {
                     // Optional legacy event has no dedicated reward page marker.
                     return Ok(self.reward(v, "claim_reward", p.entry, Some(hit)));
                 } else {
-                    self.pending = None;
+                    // A button can fade in before the offline title. Keep waiting for
+                    // its owner; the entry alone never authorizes a reward click.
+                    self.pending = self.pending.filter(|p| p.entry == OFFLINE_ENTRY);
                     return Ok(None);
                 }
             }
@@ -792,9 +811,17 @@ impl AutomationEngine {
         }
         self.panel = None;
         if let Some(p) = self.pending {
-            if v.now.saturating_duration_since(p.last) >= CAMERA_PAN_SETTLE
+            // Re-evaluate the top HUD entry even during a lower-priority follow-up. All
+            // interactive pages, modal owners and orphan buttons were tested above.
+            let sidebar = matches!(p.entry, "frog_prince" | "butterfly" | "event_snail");
+            if p.entry != OFFLINE_ENTRY
+                && let Some(action) = self.hud_action(v, OFFLINE_ENTRY)?
+            {
+                return Ok(Some(action));
+            }
+            if sidebar
+                && v.now.saturating_duration_since(p.last) >= CAMERA_PAN_SETTLE
                 && p.center_taps < 3
-                && matches!(p.entry, "frog_prince" | "butterfly" | "event_snail")
             {
                 // Positive HUD evidence before tapping even the bounded center region.
                 if v.visible(p.entry)? || v.visible("collect_dishes")? || v.visible("upgrade")? {
@@ -835,33 +862,50 @@ impl AutomationEngine {
             return Ok(None);
         }
         for id in HUD {
-            if !enabled(v.c, id) || !self.ready(v, id) || !self.gate(v.c, id, ad_entry(id)) {
-                continue;
-            }
-            if let Some(hit) = v.hit(id)?
-                && self.gate(v.c, id, hit.requires_ad_free)
-            {
-                let kind = if id == "hot_air_balloon" {
-                    ActionKind::Burst(rand::rng().random_range(3..=5))
-                } else {
-                    ActionKind::Click
-                };
-                let action = Self::action(v, id, hit.rect, kind);
-                if action.is_some() {
-                    v.cooldown_on_success = Some(id);
-                    if needs_follow(id) {
-                        self.pending = Some(PendingFollowUp {
-                            entry: id,
-                            started: v.now,
-                            last: v.now,
-                            center_taps: 0,
-                        });
-                    }
-                }
-                return Ok(action);
+            if let Some(action) = self.hud_action(v, id)? {
+                return Ok(Some(action));
             }
         }
         Ok(None)
+    }
+
+    fn hud_action<D: VisionDetector + ?Sized>(
+        &mut self,
+        v: &mut View<'_, D>,
+        id: &'static str,
+    ) -> Result<Option<Action>> {
+        if !enabled(v.c, id) || !self.ready(v, id) || !self.gate(v.c, id, ad_entry(id)) {
+            return Ok(None);
+        }
+        let Some(hit) = v.hit(id)? else {
+            return Ok(None);
+        };
+        if !self.gate(v.c, id, hit.requires_ad_free) {
+            return Ok(None);
+        }
+        let (kind, bounds) = match id {
+            "collect_dishes" => {
+                let Some(slot) = first_dish_slot(v.frame.width, v.frame.height) else {
+                    return Ok(None);
+                };
+                (ActionKind::RapidTap, slot)
+            }
+            "hot_air_balloon" => (ActionKind::Burst(rand::rng().random_range(3..=5)), hit.rect),
+            _ => (ActionKind::Click, hit.rect),
+        };
+        let action = Self::action(v, id, bounds, kind);
+        if action.is_some() {
+            v.cooldown_on_success = Some(id);
+            if needs_follow(id) {
+                self.pending = Some(PendingFollowUp {
+                    entry: id,
+                    started: v.now,
+                    last: v.now,
+                    center_taps: 0,
+                });
+            }
+        }
+        Ok(action)
     }
     fn ready<D: ?Sized>(&self, v: &View<'_, D>, id: &'static str) -> bool {
         self.history
@@ -1735,6 +1779,111 @@ mod tests {
         assert_eq!(r.inputs.0.len(), 1);
         Ok(())
     }
+    #[test]
+    fn dish_price_anywhere_targets_first_slot_in_game_coordinates() -> Result<()> {
+        // Hand-checked interiors in raw client pixels for client2/5, client28 and
+        // the 540px HUD. The mock price is well outside every first-slot target.
+        for (w, h, left, top, right, bottom) in [
+            (521, 926, 35, 931, 54, 954),
+            (522, 930, 33, 932, 55, 956),
+            (540, 955, 34, 953, 57, 984),
+        ] {
+            let mut r = Rig::default();
+            r.frame.width = w;
+            r.frame.height = h;
+            r.rejected(0, &["collect_dishes"], "collect_dishes");
+            let a = r.action(1, &["collect_dishes"])?;
+            assert_eq!(
+                (a.id, a.kind, a.hold_ms),
+                ("collect_dishes", ActionKind::RapidTap, None)
+            );
+            let b = a.bounds;
+            assert!(b.contains(a.x, a.y));
+            assert!(b.x >= left && b.y + 55 >= top);
+            assert!(b.x + b.width <= right && b.y + b.height + 55 <= bottom);
+            assert!(!HIT.contains(a.x, a.y));
+            assert_eq!(r.tick(2, &["collect_dishes"])?, None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn offline_entry_preempts_sidebar_waits_for_owner_and_retries_rejected_input() -> Result<()> {
+        let mut r = Rig::default();
+        r.grant();
+        assert_eq!(r.action(0, &["frog_prince"])?.id, "frog_prince");
+        r.rejected(920, &HUD, OFFLINE_ENTRY);
+        assert!(r.engine.pending.is_none());
+        let entry = r.action(921, &HUD)?;
+        assert_eq!(
+            (entry.id, entry.kind, entry.bounds),
+            (OFFLINE_ENTRY, ActionKind::Click, HIT)
+        );
+        assert_eq!(r.tick(1000, &["claim_reward", "upgrade"])?, None);
+        assert_eq!(r.tick(2000, &HUD)?, None);
+        assert!(
+            r.engine
+                .pending
+                .is_some_and(|p| p.entry == OFFLINE_ENTRY && p.center_taps == 0)
+        );
+        let panel = [
+            "offline_reward_marker",
+            "claim_reward",
+            OFFLINE_ENTRY,
+            "upgrade",
+        ];
+        r.rejected(2001, &panel, "claim_reward");
+        assert_eq!(r.action(2002, &panel)?.id, "claim_reward");
+        assert!(r.engine.pending.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn offline_entry_has_bounded_wait_and_independent_gates() -> Result<()> {
+        let scene = [OFFLINE_ENTRY, "collect_dishes"];
+        for (pass, master, offline) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut r = Rig::default();
+            r.c.privileges.ad_free_pass = pass;
+            r.c.features.auto_random_events = master;
+            r.c.random_events.offline_reward = offline;
+            assert_eq!(r.action(0, &scene)?.kind, ActionKind::RapidTap);
+            assert!(r.engine.pending.is_none());
+        }
+        let mut r = Rig::default();
+        r.grant();
+        assert_eq!(r.action(0, &scene)?.id, OFFLINE_ENTRY);
+        assert_eq!(r.tick(1999, &scene)?, None);
+        assert_eq!(r.action(2000, &scene)?.kind, ActionKind::RapidTap);
+        assert_eq!(r.tick(9999, &[OFFLINE_ENTRY])?, None);
+        assert_eq!(r.action(10000, &scene)?.id, OFFLINE_ENTRY);
+        Ok(())
+    }
+
+    #[test]
+    fn offline_entry_cannot_click_through_cat_pages_or_orphan_buttons() -> Result<()> {
+        for marker in [
+            "cat_play_marker",
+            "cat_feed_marker",
+            "recipe_upgrade_btn",
+            "mail_claim_all",
+            "ad_marker",
+        ] {
+            let mut r = Rig::default();
+            r.grant();
+            assert_eq!(r.action(0, &["butterfly"])?.id, "butterfly");
+            assert_eq!(
+                r.tick(1000, &[marker, OFFLINE_ENTRY, "collect_dishes"])?,
+                None
+            );
+            assert!(r.engine.pending.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn configured_disabled_hud_and_independent_cooldowns() -> Result<()> {
         let mut r = Rig::default();

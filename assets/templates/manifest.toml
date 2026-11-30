@@ -16,19 +16,18 @@ min_saturation = 0.07
 [[templates]]
 id = "collect_dishes"
 file = "collect_dishes.png"
-threshold = 0.85
+threshold = 0.825
 requires_ad_free = false
 roi = { anchor = "BottomCenter", x = 0.0000000000, y = 0.0000000000, width = 0.9846743295, height = 0.0247311828 }
 min_saturation = 0.46
 variants = ["collect_dishes_521.png"]
-click_offset_x = 17
-click_offset_y = -33
+# 价格金币仅判定队列非空；所有料理的实际点击区固定在左下第 1 槽。
 
 # client28.png: raw client (x,y,w,h) = 469,179,24,20
 [[templates]]
 id = "daily_mission"
 file = "daily_mission.png"
-threshold = 0.90
+threshold = 0.87
 requires_ad_free = false
 roi = { anchor = "TopRight", x = 0.0191570881, y = 0.1161290323, width = 0.1130268199, height = 0.0537634409 }
 red_dot = { x = 25, y = -5, radius = 3 }
@@ -46,7 +45,7 @@ red_dot = { x = 28, y = -6, radius = 3 }
 [[templates]]
 id = "recipe_book"
 file = "recipe_book.png"
-threshold = 0.91
+threshold = 0.87
 requires_ad_free = false
 roi = { anchor = "BottomRight", x = 0.1455938697, y = 0.0978494624, width = 0.1379310345, height = 0.0827956989 }
 red_dot = { x = 29, y = 1, radius = 3 }
@@ -339,6 +338,8 @@ roi = { anchor = "Center", x = 0, y = 0, width = 0.56, height = 0.48 }
 id = "cat_feed_marker"
 source_scale = 1.02473 # 535x953 artwork vs. 522x930 reference canvas
 file = "cat_feed_marker.png"
+# 540×1010 原始客户区 (173,289,59,23)，只取前三颗心，兼容亲密度进度变化。
+variants = ["cat_feed_hearts.png"]
 threshold = 0.91
 roi = { anchor = "Center", x = 0.00934579, y = -0.24396642, width = 0.47289720, height = 0.06505771 }
 
@@ -368,5 +369,19 @@ min_saturation = 0.18
 id = "cat_play_marker"
 source_scale = 1.02473 # 535x953 artwork vs. 522x930 reference canvas
 file = "cat_play_marker.png"
+# 540×1010 拖动阶段，原始客户区 (194,689,152,23)。
+variants = ["cat_play_drag.png"]
 threshold = 0.86
 roi = { anchor = "Center", x = 0.00093458, y = 0.17418678, width = 0.48224299, height = 0.07240294 }
+
+# client2.png 原始客户区 (251,885,32,15)，倾斜木牌的支脚与金币堆；避开动态金额。
+[[templates]]
+id = "offline_reward_entry"
+file = "offline_reward_entry.png"
+threshold = 0.90
+click_bottom_box = { width = 16, height = 8 }
+click_offset_x = -5
+click_offset_y = -38
+min_saturation = 0.23
+requires_ad_free = true
+roi = { anchor = "BottomCenter", x = 0, y = 0.073, width = 0.18, height = 0.062 }

@@ -11,10 +11,14 @@ use crate::{
     platform::{
         capture::FrameCapturer,
         hotkey::{HotkeyAction, HotkeyThread},
-        input::{ClientTarget, HoldEnd, InputReceipt, Win32InputController},
+        input::{ClientTarget, HoldEnd, InputReceipt, RapidEnd, Win32InputController},
         window::{WindowInfo, WindowLocator, resize_client_area},
     },
-    vision::{FrameBuffer, template::TemplateCache},
+    vision::{
+        FrameBuffer,
+        template::TemplateCache,
+        upgrade::{RecipeAppearance, facility_card_or_flash, recipe_appearance},
+    },
 };
 use std::{
     path::{Path, PathBuf},
@@ -183,54 +187,120 @@ impl<F: Fn()> VisionDetector for Detector<'_, F> {
         }))
     }
 }
-/// Local to one submitted DOWN/UP pair. Each observation uses the *new* frame;
-/// a single animated/occluded frame cannot terminate an otherwise valid press.
+/// Rewards may preempt a facility hold only when the account and event are enabled.
+fn hud_interrupt(
+    cfg: &AppConfig,
+    visible: &mut impl FnMut(&'static str) -> Result<bool>,
+) -> Result<Option<&'static str>> {
+    let entitled = cfg.privileges.ad_free_pass && cfg.features.auto_random_events;
+    if entitled && cfg.random_events.offline_reward {
+        if visible("offline_reward_marker")? {
+            return Ok(Some("离线奖励抢占"));
+        }
+        if visible("offline_reward_entry")? {
+            return Ok(Some("离线金币木牌抢占"));
+        }
+    }
+    if entitled && cfg.random_events.jar_fairy && visible("jar_reward_marker")? {
+        return Ok(Some("罐子精灵抢占"));
+    }
+    if visible("cat_play_marker")? {
+        return Ok(Some("进入猫咪玩耍页"));
+    }
+    if visible("cat_feed_marker")? {
+        return Ok(Some("进入猫咪喂食页"));
+    }
+    Ok(None)
+}
+
+fn sale_stop_reason(
+    cfg: &AppConfig,
+    mut visible: impl FnMut(&'static str) -> Result<bool>,
+) -> Result<Option<&'static str>> {
+    if let Some(reason) = hud_interrupt(cfg, &mut visible)? {
+        return Ok(Some(reason));
+    }
+    // A disabled offline *modal* must still stop tapping so that its own page
+    // handler can dismiss it. The optional HUD entry is harmless when disabled.
+    let entitled = cfg.privileges.ad_free_pass && cfg.features.auto_random_events;
+    if !(entitled && cfg.random_events.offline_reward) && visible("offline_reward_marker")? {
+        return Ok(Some("出现离线收益面板"));
+    }
+    if !(entitled && cfg.random_events.jar_fairy) && visible("jar_reward_marker")? {
+        return Ok(Some("出现罐子精灵"));
+    }
+    Ok((!visible("collect_dishes")?).then_some("底栏不再显示待售料理"))
+}
+
+/// Local to one DOWN/UP pair. `depleted` samples the *same frame* as ZNCC,
+/// only after scope, priority and template checks. A recipe miss alone is not grey.
 struct UpgradeProbe {
     id: &'static str,
     expected_canvas: (u32, u32, u32),
     misses: u8,
 }
 impl UpgradeProbe {
+    fn on_frame(
+        &mut self,
+        cfg: &AppConfig,
+        top: u32,
+        frame: &FrameBuffer,
+        bounds: crate::vision::roi::Rect,
+        visible: impl FnMut(&'static str) -> Result<bool>,
+    ) -> Result<Option<&'static str>> {
+        let recipe = self.id == "recipe_upgrade_btn";
+        self.observe(cfg, (frame.width, frame.height, top), visible, || {
+            if recipe {
+                matches!(recipe_appearance(frame, bounds), RecipeAppearance::Grey)
+            } else {
+                !facility_card_or_flash(frame)
+            }
+        })
+    }
     fn observe(
         &mut self,
         cfg: &AppConfig,
         canvas: (u32, u32, u32),
         mut visible: impl FnMut(&'static str) -> Result<bool>,
+        depleted: impl FnOnce() -> bool,
     ) -> Result<Option<&'static str>> {
         if canvas != self.expected_canvas {
             return Ok(Some("游戏画布尺寸或微信白栏发生变化"));
         }
-        match self.id {
+        let (required, reason) = match self.id {
             "recipe_upgrade_btn" => {
                 if !visible("recipe_marker")? {
                     return Ok(Some("研究食谱面板消失"));
                 }
+                (3, "推荐食谱按钮连续三帧为平坦灰态")
             }
             "upgrade" => {
-                let entitled = cfg.privileges.ad_free_pass && cfg.features.auto_random_events;
-                if entitled && cfg.random_events.offline_reward && visible("offline_reward_marker")?
-                {
-                    return Ok(Some("离线奖励抢占"));
+                if let Some(reason) = hud_interrupt(cfg, &mut visible)? {
+                    return Ok(Some(reason));
                 }
-                if entitled && cfg.random_events.jar_fairy && visible("jar_reward_marker")? {
-                    return Ok(Some("罐子精灵抢占"));
-                }
-                if visible("cat_play_marker")? {
-                    return Ok(Some("进入猫咪玩耍页"));
-                }
-                if visible("cat_feed_marker")? {
-                    return Ok(Some("进入猫咪喂食页"));
-                }
+                (4, "设施卡片及升级闪光连续四帧消失")
             }
             _ => return Err(AppError::Config(format!("{} 不支持持续升级", self.id))),
-        }
-        if visible(self.id)? {
+        };
+        if visible(self.id)? || !depleted() {
             self.misses = 0;
         } else {
             self.misses = self.misses.saturating_add(1);
         }
-        Ok((self.misses >= 2).then_some("升级目标连续两帧变灰、消失或离开按住位置"))
+        Ok((self.misses >= required).then_some(reason))
     }
+}
+
+fn checked_match(
+    cache: &TemplateCache,
+    frame: &FrameBuffer,
+    id: &str,
+    cancel: &AtomicBool,
+) -> Result<bool> {
+    if cancel.load(SeqCst) {
+        return Err(AppError::Input("视觉复查因控制命令取消".into()));
+    }
+    Ok(cache.detect(id, frame).is_some())
 }
 
 struct Input<'a, F> {
@@ -284,21 +354,8 @@ impl<F: Fn()> Input<'_, F> {
                     }
                     Err(e) => return Err(e),
                 };
-                reason = probe.observe(cfg, (frame.width, frame.height, top), |id| {
-                    if self.signals.cancel.load(SeqCst) {
-                        return Err(AppError::Input("探测因控制命令取消".into()));
-                    }
-                    let Some(hit) = self.cache.detect(id, frame) else {
-                        return Ok(false);
-                    };
-                    if id != action.id {
-                        return Ok(true);
-                    }
-                    // A positive at another screen location must not prolong a stationary press.
-                    Ok(self
-                        .cache
-                        .action_rect(id, hit)
-                        .is_some_and(|r| r.contains(action.x, action.y)))
+                reason = probe.on_frame(cfg, top, frame, action.bounds, |id| {
+                    checked_match(self.cache, frame, id, &self.signals.cancel)
                 })?;
                 Ok(reason.is_none())
             },
@@ -312,6 +369,64 @@ impl<F: Fn()> Input<'_, F> {
             text: format!("{} release_reason={why}", delivered(action, receipt, 1, 1)),
         });
         self.rescan = end == HoldEnd::Probe;
+        Ok(())
+    }
+
+    fn sell(&mut self, destination: ClientTarget, steps: u32, cfg: &AppConfig) -> Result<()> {
+        let mut reason = "画面要求停止售卖";
+        let receipt = Win32InputController::rapid_tap(
+            destination,
+            steps,
+            &self.signals.cancel,
+            self.window,
+            || {
+                // All four taps have already released the button. Never use an old
+                // frame/scale to justify a new group, and never move to another slot.
+                let (top, frame) = match self.capturer.capture_game(self.window) {
+                    Ok(capture) => capture,
+                    Err(AppError::CaptureGeometryChanged) => {
+                        reason = "窗口几何发生变化";
+                        return Ok(false);
+                    }
+                    Err(e) => return Err(e),
+                };
+                if top != self.chrome_top_px
+                    || frame.width != self.window.client_width
+                    || frame.height.checked_add(top) != Some(self.window.client_height)
+                {
+                    reason = "游戏画布尺寸或微信白栏发生变化";
+                    return Ok(false);
+                }
+                if let Some(stop) = sale_stop_reason(cfg, |id| {
+                    checked_match(self.cache, frame, id, &self.signals.cancel)
+                })? {
+                    reason = stop;
+                    return Ok(false);
+                }
+                Ok(true)
+            },
+        )
+        .map_err(|e| {
+            AppError::Input(format!(
+                "id=collect_dishes type=RapidTap target_client=({}, {})；{e}",
+                destination.x, destination.y
+            ))
+        })?;
+        let stop = match receipt.end {
+            RapidEnd::Limit => "达到本批上限",
+            RapidEnd::Probe => reason,
+        };
+        let last = receipt.last;
+        self.output.emit(Event::Log {
+            warning:false,
+            text:format!(
+                "系统已提交 id=collect_dishes type=RapidTap taps={} client=({}, {}) last_hold_ms={} stop_reason={stop}",
+                receipt.taps,last.client_x,last.client_y,last.hold_ms
+            ),
+        });
+        // After the last group, do a full scan instead of a sale-only probe. The
+        // sale cooldown starts at release, leaving the next action to other work.
+        self.rescan = true;
         Ok(())
     }
 }
@@ -397,6 +512,9 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
             } else {
                 1
             };
+            if action.kind == ActionKind::RapidTap {
+                return self.sell(destination, steps, c);
+            }
             if action.kind == ActionKind::HoldUntilGone {
                 return self
                     .continuous(action, destination, steps, c)
@@ -617,6 +735,7 @@ impl Worker {
             "snail_reward_marker",
             "butterfly_reward_marker",
             "offline_reward_marker",
+            "offline_reward_entry",
             "jar_reward_marker",
             "cat_feed_marker",
             "cat_play_marker",
@@ -776,25 +895,122 @@ mod tests {
     use super::*;
     const CANVAS: (u32, u32, u32) = (535, 953, 55);
     #[test]
-    fn hold_probe_requires_consecutive_misses_and_resets_on_reappearance() -> Result<()> {
-        let c = AppConfig::default();
-        for id in ["upgrade", "recipe_upgrade_btn"] {
-            let mut probe = UpgradeProbe {
+    fn upgrade_probe_needs_pixel_evidence_and_ignores_animation_dropouts() -> Result<()> {
+        let cfg = AppConfig::default();
+        for (id, required) in [("upgrade", 4), ("recipe_upgrade_btn", 3)] {
+            let mut p = UpgradeProbe {
                 id,
                 expected_canvas: CANVAS,
                 misses: 0,
             };
-            for (visible, ended) in [(false, false), (true, false), (false, false), (false, true)] {
-                let stop = probe.observe(&c, CANVAS, |key| {
-                    Ok(key == "recipe_marker" || (key == id && visible))
-                })?;
-                assert_eq!(stop.is_some(), ended, "{id}");
+            for (matches, empty) in [
+                (false, true),
+                (false, true),
+                (false, false),
+                (false, true),
+                (true, true),
+            ] {
+                assert_eq!(
+                    p.observe(
+                        &cfg,
+                        CANVAS,
+                        |k| Ok(k == "recipe_marker" || (k == id && matches)),
+                        || empty
+                    )?,
+                    None
+                );
+            }
+            assert_eq!(p.misses, 0);
+            for n in 1..=required {
+                assert_eq!(
+                    p.observe(&cfg, CANVAS, |k| Ok(k == "recipe_marker"), || true)?
+                        .is_some(),
+                    n == required
+                );
             }
         }
         Ok(())
     }
     #[test]
-    fn changed_geometry_and_missing_recipe_panel_require_no_second_sample() -> Result<()> {
+    fn replay_held_recipe_through_sustained_flash_then_actual_grey() -> Result<()> {
+        use crate::vision::roi::Rect;
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("captures");
+        if !dir.try_exists()? {
+            return Ok(());
+        }
+        let read = |name: &str| -> Result<FrameBuffer> {
+            let im = image::open(dir.join(name))?.into_rgba8();
+            let mut f = FrameBuffer {
+                width: im.width(),
+                height: im.height(),
+                rgba: im.into_raw(),
+                gray: Vec::new(),
+            };
+            assert!(f.refresh_gray());
+            assert_eq!(f.strip_wechat_chrome(), 55);
+            Ok(f)
+        };
+        let mut cfg = AppConfig::default();
+        let empty = tempfile::tempdir()?;
+        cfg.templates.override_dir = empty.path().into();
+        cfg.templates.manifest_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join(&cfg.templates.manifest_path);
+        let mut active = read("client18.png")?;
+        let grey = read("client19.png")?;
+        let mut cache = TemplateCache::load(&cfg.templates)?;
+        cache.prepare(active.width, active.height)?;
+        let id = "recipe_upgrade_btn";
+        let hit = cache
+            .detect(id, &active)
+            .ok_or_else(|| AppError::Config("missing reference upgrade".into()))?;
+        let held = cache
+            .action_rect(id, hit)
+            .ok_or_else(|| AppError::Config("missing action box".into()))?;
+        let mut probe = UpgradeProbe {
+            id,
+            misses: 0,
+            expected_canvas: (active.width, active.height, 55),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut tick = |f: &FrameBuffer| {
+            probe.on_frame(&cfg, 55, f, held, |key| {
+                checked_match(&cache, f, key, &cancel)
+            })
+        };
+        assert!(tick(&active)?.is_none());
+        assert!(tick(&grey)?.is_none());
+        assert!(tick(&grey)?.is_none());
+        // Cover the entire recommended button, including its lightning icon, but keep
+        // the real title and panel. A template-only hold would end on this sequence.
+        let button = Rect {
+            x: 315,
+            y: 737,
+            width: 140,
+            height: 52,
+        };
+        for colour in [[255, 255, 255, 255], [252, 218, 134, 255]] {
+            for y in button.y..button.y + button.height {
+                let at = ((y * active.width + button.x) * 4) as usize;
+                for px in active.rgba[at..at + button.width as usize * 4]
+                    .as_chunks_mut::<4>()
+                    .0
+                {
+                    *px = colour;
+                }
+            }
+            assert!(active.refresh_gray());
+            assert!(cache.detect(id, &active).is_none());
+            for _ in 0..5 {
+                assert!(tick(&active)?.is_none());
+            }
+        }
+        assert!(tick(&grey)?.is_none());
+        assert!(tick(&grey)?.is_none());
+        assert!(tick(&grey)?.is_some());
+        Ok(())
+    }
+    #[test]
+    fn changed_geometry_and_missing_recipe_panel_require_no_depletion_evidence() -> Result<()> {
         let c = AppConfig::default();
         let mut p = UpgradeProbe {
             id: "recipe_upgrade_btn",
@@ -803,72 +1019,96 @@ mod tests {
         };
         for shape in [(535, 953, 0), (535, 931, 55), (523, 953, 55)] {
             assert!(
-                p.observe(&c, shape, |_| Err(AppError::Config(
-                    "stale frame reached detector".into()
-                )))?
+                p.observe(
+                    &c,
+                    shape,
+                    |_| Err(AppError::Config("stale frame reached detector".into())),
+                    || false
+                )?
                 .is_some()
             );
         }
         assert_eq!(
-            p.observe(&c, CANVAS, |id| {
-                assert_eq!(id, "recipe_marker");
-                Ok(false)
-            })?,
+            p.observe(
+                &c,
+                CANVAS,
+                |id| {
+                    assert_eq!(id, "recipe_marker");
+                    Ok(false)
+                },
+                || false
+            )?,
             Some("研究食谱面板消失")
         );
+        assert!(
+            p.observe(
+                &c,
+                CANVAS,
+                |_| Err(AppError::Input("cancelled".into())),
+                || false
+            )
+            .is_err()
+        );
+        assert_eq!(p.misses, 0);
         Ok(())
     }
     #[test]
-    fn facility_hold_yields_only_to_entitled_enabled_rewards_but_always_to_cat_pages() -> Result<()>
-    {
+    fn facility_and_sales_yield_to_authorized_high_priority_entries() -> Result<()> {
         let mut c = AppConfig::default();
         let mut p = UpgradeProbe {
             id: "upgrade",
             expected_canvas: CANVAS,
             misses: 0,
         };
-        for (marker, why) in [
-            ("offline_reward_marker", "离线奖励抢占"),
-            ("jar_reward_marker", "罐子精灵抢占"),
+        for marker in [
+            "offline_reward_marker",
+            "offline_reward_entry",
+            "jar_reward_marker",
         ] {
             for pass in [false, true] {
                 for master in [false, true] {
                     for event in [false, true] {
                         c.privileges.ad_free_pass = pass;
                         c.features.auto_random_events = master;
-                        c.random_events.offline_reward = marker == "offline_reward_marker" && event;
-                        c.random_events.jar_fairy = marker == "jar_reward_marker" && event;
+                        c.random_events.offline_reward = event && marker.starts_with("offline_");
+                        c.random_events.jar_fairy = event && marker == "jar_reward_marker";
+                        let entitled = pass && master && event;
                         assert_eq!(
-                            p.observe(&c, CANVAS, |id| Ok(id == marker || id == "upgrade"))?,
-                            (pass && master && event).then_some(why)
+                            p.observe(
+                                &c,
+                                CANVAS,
+                                |id| Ok(id == marker || id == "upgrade"),
+                                || false
+                            )?
+                            .is_some(),
+                            entitled
+                        );
+                        assert_eq!(
+                            sale_stop_reason(&c, |id| Ok(id == marker || id == "collect_dishes"))?
+                                .is_some(),
+                            entitled || marker != "offline_reward_entry"
                         );
                     }
                 }
             }
         }
-        c.privileges.ad_free_pass = false;
-        c.features.auto_random_events = false;
-        for marker in ["cat_feed_marker", "cat_play_marker"] {
+        for marker in ["cat_play_marker", "cat_feed_marker"] {
             assert!(
-                p.observe(&c, CANVAS, |id| Ok(id == marker || id == "upgrade"))?
-                    .is_some()
+                p.observe(
+                    &c,
+                    CANVAS,
+                    |id| Ok(id == marker || id == "upgrade"),
+                    || false
+                )?
+                .is_some()
+            );
+            assert!(
+                sale_stop_reason(&c, |id| Ok(id == marker || id == "collect_dishes"))?.is_some()
             );
         }
+        assert!(sale_stop_reason(&c, |_| Ok(false))?.is_some());
+        assert!(sale_stop_reason(&c, |id| Ok(id == "collect_dishes"))?.is_none());
         Ok(())
-    }
-    #[test]
-    fn probe_error_is_not_a_transient_miss() {
-        let c = AppConfig::default();
-        let mut p = UpgradeProbe {
-            id: "recipe_upgrade_btn",
-            expected_canvas: CANVAS,
-            misses: 0,
-        };
-        assert!(
-            p.observe(&c, CANVAS, |_| Err(AppError::Input("cancelled".into())))
-                .is_err()
-        );
-        assert_eq!(p.misses, 0);
     }
     #[test]
     fn delivered_log_uses_the_receipt_not_the_requested_target_or_hold() {

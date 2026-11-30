@@ -25,6 +25,7 @@ use std::{
 // buttons are permitted; every PNG declared by *any* entry is validated.
 const REQUIRED: &[&str] = &[
     "upgrade",
+    "offline_reward_entry",
     "collect_dishes",
     "daily_mission",
     "camera_mission",
@@ -226,6 +227,7 @@ fn mandatory_ad(id: &str) -> bool {
             | "double_reward"
             | "event_snail"
             | "butterfly"
+            | "offline_reward_entry"
             | "offline_reward"
             | "cat_feed_x2"
             | "claim_reward"
@@ -560,6 +562,9 @@ impl TemplateCache {
             .filter(same_size)
             .or_else(|| e.variants.iter().find(same_size))?
             .scale;
+        if id == "collect_dishes" {
+            return super::roi::first_dish_slot(w, h);
+        }
         let detected = if let Some(body) = e.spec.click_bottom_box {
             let resized = |dim: u32| (f64::from(dim) * scale).round().max(1.) as u32;
             let width = resized(body.width).min(detected.width);

@@ -52,6 +52,22 @@ pub(crate) enum HoldEnd {
     Limit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RapidEnd {
+    Probe,
+    Limit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RapidReceipt {
+    /// Number of LEFTDOWN/LEFTUP pairs submitted to Windows.
+    pub taps: u32,
+    pub last: InputReceipt,
+    pub end: RapidEnd,
+}
+
+const RAPID_LIMIT: u32 = 16;
+const RAPID_GROUP: u32 = 4;
 const HOLD_LIMIT: Duration = Duration::from_secs(45);
 
 fn send(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32) -> Result<()> {
@@ -240,6 +256,43 @@ impl Win32InputController {
         Ok(receipt)
     }
 
+    /// Position once, then sell from the same verified client rectangle. Capture
+    /// runs synchronously on the caller's thread, always with the button up.
+    pub(crate) fn rapid_tap(
+        destination: ClientTarget,
+        smooth_steps: u32,
+        cancellation: &AtomicBool,
+        window: &WindowInfo,
+        should_continue: impl FnMut() -> Result<bool>,
+    ) -> Result<RapidReceipt> {
+        let input = InputAttempt {
+            destination,
+            smooth_steps,
+            cancellation,
+            window,
+            require_foreground: true,
+        };
+        let guard = input.position().map_err(|e| rapid_error(0, &e))?;
+        let started = Instant::now();
+        let mut rng = rand::rng();
+        rapid_batch(
+            guard,
+            || {
+                // SAFETY: read-only query. Do not send UP for a button already held by the user.
+                if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
+                    return Err(fail("Left button already in use"));
+                }
+                send(MOUSEEVENTF_LEFTDOWN, 0, 0)?;
+                let mut pressed = Pressed(true);
+                Ok(move || pressed.release())
+            },
+            should_continue,
+            || started.elapsed(),
+            thread::sleep,
+            || rapid_timing(&mut rng),
+        )
+    }
+
     /// The caller retains its thread-affine capture resources. Only the input
     /// thread touches the mouse and it can release it during a blocked probe.
     pub(crate) fn hold_while(
@@ -263,6 +316,72 @@ impl Win32InputController {
             should_continue,
         )
     }
+}
+
+fn rapid_timing(rng: &mut impl rand::Rng) -> (Duration, Duration) {
+    (
+        Duration::from_millis(rng.random_range(35..=55)),
+        Duration::from_millis(rng.random_range(35..=65)),
+    )
+}
+
+fn rapid_error(sent: u32, error: &crate::error::AppError) -> crate::error::AppError {
+    fail(format_args!("RapidTap sent={sent}: {error}"))
+}
+
+/// No movement after positioning. `down` gives the batch ownership of the
+/// matching release. A partial failure reports all successfully submitted pairs,
+/// including a press shortened by cancellation if its UP was submitted.
+fn rapid_batch<Release: FnOnce() -> Result<()>>(
+    guard: impl Fn() -> Result<(u32, u32)>,
+    mut down: impl FnMut() -> Result<Release>,
+    mut probe: impl FnMut() -> Result<bool>,
+    now: impl Fn() -> Duration,
+    mut sleep: impl FnMut(Duration),
+    mut timing: impl FnMut() -> (Duration, Duration),
+) -> Result<RapidReceipt> {
+    let mut wait = |start: Duration, delay: Duration| loop {
+        guard()?;
+        let left = delay.saturating_sub(now().saturating_sub(start));
+        if left.is_zero() {
+            return Ok(());
+        }
+        sleep(POLL.min(left));
+    };
+    let mut sent = 0u32;
+    let result = (|| loop {
+        let (hold, gap) = timing();
+        let (client_x, client_y) = guard()?;
+        let release = down()?;
+        let pressed = now();
+        let status: Result<()> = wait(pressed, hold);
+        release().map_err(|e| fail(format_args!("LEFTUP failed: {e}; press status={status:?}")))?;
+        let released = now();
+        sent += 1;
+        status?;
+        let last = InputReceipt {
+            client_x,
+            client_y,
+            hold_ms: u64::try_from(released.saturating_sub(pressed).as_millis())
+                .unwrap_or(u64::MAX),
+        };
+        if sent == RAPID_LIMIT {
+            return Ok(RapidReceipt {
+                taps: sent,
+                last,
+                end: RapidEnd::Limit,
+            });
+        }
+        wait(released, gap)?;
+        if sent.is_multiple_of(RAPID_GROUP) && !probe()? {
+            return Ok(RapidReceipt {
+                taps: sent,
+                last,
+                end: RapidEnd::Probe,
+            });
+        }
+    })();
+    result.map_err(|e| rapid_error(sent, &e))
 }
 
 /// One request may be in flight. The input thread never waits for a channel
@@ -666,6 +785,165 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn rapid_tap_already_cancelled_never_positions_or_probes() -> Result<()> {
+        let window = WindowInfo {
+            hwnd: 0,
+            pid: 0,
+            process_name: String::new(),
+            class_name: String::new(),
+            title: String::new(),
+            window_rect: (0, 0, 1, 1),
+            client_width: 1,
+            client_height: 1,
+            dpi: 96,
+            foreground: false,
+            minimized: false,
+            client_x: 0,
+            client_y: 0,
+        };
+        let destination = ClientTarget {
+            x: 0,
+            y: 0,
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 1,
+                height: 1,
+            },
+        };
+        let result = Win32InputController::rapid_tap(
+            destination,
+            0,
+            &AtomicBool::new(true),
+            &window,
+            || Err(fail("Unexpected probe")),
+        );
+        let error = result
+            .err()
+            .ok_or_else(|| fail("Expected cancellation before positioning"))?;
+        assert!(error.to_string().contains("sent=0"));
+        assert!(error.to_string().contains("Input cancelled"));
+        Ok(())
+    }
+
+    #[test]
+    fn rapid_batch_probes_with_button_up_and_observes_timing_and_cap() -> Result<()> {
+        use rand::{SeedableRng, rngs::SmallRng};
+        use std::cell::Cell;
+        for stop in [4, 8, 12, 16] {
+            let clock = Cell::new(Duration::ZERO);
+            let held = Cell::new(false);
+            let downs = Cell::new(0);
+            let mut probes = Vec::new();
+            let mut rng = SmallRng::seed_from_u64(17);
+            let mut events = Vec::new();
+            let receipt = rapid_batch(
+                || Ok((29, 940)),
+                || {
+                    assert!(!held.replace(true));
+                    downs.set(downs.get() + 1);
+                    events.push(clock.get());
+                    Ok(|| {
+                        assert!(held.replace(false));
+                        Ok(())
+                    })
+                },
+                || {
+                    assert!(!held.get());
+                    probes.push(downs.get());
+                    Ok(downs.get() < stop)
+                },
+                || clock.get(),
+                |delay| {
+                    assert!(delay > Duration::ZERO && delay <= POLL);
+                    clock.set(clock.get() + delay);
+                },
+                || rapid_timing(&mut rng),
+            )?;
+            assert_eq!(receipt.taps, stop);
+            assert_eq!(downs.get(), stop);
+            assert_eq!(
+                receipt.end,
+                if stop == 16 {
+                    RapidEnd::Limit
+                } else {
+                    RapidEnd::Probe
+                }
+            );
+            assert_eq!(probes, (4..=stop.min(12)).step_by(4).collect::<Vec<_>>());
+            assert_eq!((receipt.last.client_x, receipt.last.client_y), (29, 940));
+            assert!(!held.get());
+            let mut expected = Duration::ZERO;
+            let mut rng = SmallRng::seed_from_u64(17);
+            for (index, start) in events.into_iter().enumerate() {
+                let (hold, gap) = rapid_timing(&mut rng);
+                assert!((35..=55).contains(&hold.as_millis()));
+                assert!((35..=65).contains(&gap.as_millis()));
+                assert_eq!(start, expected);
+                expected += hold;
+                if index + 1 == stop as usize {
+                    assert_eq!(u128::from(receipt.last.hold_ms), hold.as_millis());
+                }
+                if index + 1 < RAPID_LIMIT as usize {
+                    expected += gap;
+                }
+            }
+            assert_eq!(clock.get(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rapid_guard_interrupts_hold_gap_and_first_down_after_probe() -> Result<()> {
+        use std::cell::Cell;
+        // With 40 ms down and 40 ms up, t=80 is the second LEFTDOWN. A
+        // cancellation during a slow probe is checked before the fifth DOWN.
+        for (interrupt, pairs) in [(0, 0), (13, 1), (47, 1), (93, 2), (350, 4)] {
+            let clock = Cell::new(Duration::ZERO);
+            let flag = AtomicBool::new(false);
+            let downs = Cell::new(0);
+            let ups = Cell::new(0);
+            let set_time = |time: Duration| {
+                clock.set(time);
+                flag.store(time.as_millis() >= interrupt, Ordering::Release);
+            };
+            set_time(Duration::ZERO);
+            let result = rapid_batch(
+                || {
+                    check_cancel(&flag)?;
+                    Ok((1, 2))
+                },
+                || {
+                    downs.set(downs.get() + 1);
+                    Ok(|| {
+                        ups.set(ups.get() + 1);
+                        Ok(())
+                    })
+                },
+                || {
+                    assert_eq!(downs.get(), ups.get());
+                    set_time(clock.get() + Duration::from_millis(100));
+                    Ok(true)
+                },
+                || clock.get(),
+                |delay| set_time(clock.get() + delay),
+                || (Duration::from_millis(40), Duration::from_millis(40)),
+            );
+            let message = result
+                .err()
+                .ok_or_else(|| fail("Expected cancellation"))?
+                .to_string();
+            assert!(message.contains("Input cancelled"));
+            assert!(message.contains(&format!("sent={pairs}")));
+            assert_eq!((downs.get(), ups.get()), (pairs, pairs));
+            if interrupt < 350 {
+                assert!(clock.get().as_millis() <= interrupt + POLL.as_millis());
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn negative_virtual_origin_roundtrips() -> Result<()> {
         for pixel in -1920..2560 {

@@ -3,6 +3,7 @@ mod chrome;
 pub mod matcher;
 pub mod roi;
 pub mod template;
+pub(crate) mod upgrade;
 
 /// Top-down, tightly packed, unpremultiplied RGBA8 and its matching luma plane.
 #[derive(Default, Debug)]

@@ -28,10 +28,11 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
     cache.validate_complete()?;
     assert_eq!(
         catalog.templates.len(),
-        40,
-        "stock manifest must ship all 40 IDs"
+        41,
+        "stock manifest must ship all 41 IDs"
     );
-    for (width, height) in [(521, 926), (522, 930), (535, 953)] {
+    assert!(cache.requires_ad_free("offline_reward_entry"));
+    for (width, height) in [(521, 926), (522, 930), (535, 953), (540, 955)] {
         for permille in [800, 1000, 1025, 1200, 1250] {
             let (w, h) = (
                 (width * permille + 500) / 1000,

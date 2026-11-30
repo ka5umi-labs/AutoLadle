@@ -244,6 +244,7 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
     let (dir, cfg) = fixture(false)?;
     let ids = [
         "upgrade",
+        "offline_reward_entry",
         "collect_dishes",
         "daily_mission",
         "camera_mission",

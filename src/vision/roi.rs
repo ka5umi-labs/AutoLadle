@@ -100,3 +100,17 @@ impl Roi {
         })
     }
 }
+
+/// Common interior of the leftmost bottle/bowl, projected from the bottom edge.
+/// The price coin is evidence that the queue is nonempty, never a tap destination.
+/// Shared by dispatch, the offline scorer and replay, including legacy manifests.
+pub(crate) fn first_dish_slot(width: u32, height: u32) -> Option<Rect> {
+    const FIRST: Roi = Roi {
+        anchor: Anchor::BottomLeft,
+        x: 42. / 522.,
+        y: 39. / 930.,
+        width: 6. / 522.,
+        height: 6. / 930.,
+    };
+    FIRST.project(522, 930, width, height)
+}

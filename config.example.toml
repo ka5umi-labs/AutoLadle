@@ -6,6 +6,7 @@ ad_free_pass = false
 [features]
 auto_upgrade = true
 auto_recipe_upgrade = true
+# 底栏有待售料理时在第一槽原地连点，每四次复查，单批最多 16 次。
 auto_collect_dishes = true
 auto_daily_tasks = true
 auto_random_events = true
@@ -13,7 +14,7 @@ auto_popup_recovery = true
 
 [upgrade]
 # 设施与食谱升级共用此设置。Click 每次短按一次（45–85 ms）。
-# LongPress 一次按住，按钮变灰或消失后松开，单次安全上限 45 秒。
+# LongPress 抗白闪/金闪：食谱连续 3 次确认灰态或设施卡片连续 4 次消失后松开，上限 45 秒。
 # 暂停、退出、窗口失焦或移开鼠标可随时中断。
 mode = "LongPress"
 # 按下到首次检查按钮的时间。运行时限制在 250–2000 ms，后续约每 200 ms 检查。

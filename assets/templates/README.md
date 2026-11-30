@@ -14,7 +14,7 @@
 
 ## 模板设计
 
-- `upgrade` 取固定绿色箭头，不取设施；`collect_dishes` 取价格左侧金币，点击框向碗移。在基准画布上 `click_offset_x/y` 用带符号像素：负 Y 表示向上。偏移随命中比例缩放，点击框裁到画布内，完全越界不执行。
+- `upgrade` 取固定绿色箭头，不取设施；`collect_dishes` 取价格左侧金币；任一槽命中都投影至左下第一槽餐具内部，在原位售卖。`score_capture` 中的匹配框可以在其他槽，但动作框固定为第一槽。在基准画布上 `click_offset_x/y` 用带符号像素：负 Y 表示向上。偏移随命中比例缩放，点击框裁到画布内，完全越界不执行。
 - `daily_mission`、`camera_mission`、`recipe_book`、`achievement_tab` 的红点独立于图形匹配。`red_dot = { x, y, radius }` 的圆心相对于**命中框左上角**，单位为基准像素，支持负偏移。颜色门槛在候选筛选阶段生效。红点不等于当前有权限进入。
 - `task_claim`、`recipe_upgrade_btn`、`mail_claim_all` 与 `claim_reward` 都使用颜色门槛；相同字形的灰色按钮不能代替可领取状态。`variants` 指定同一语义的其他 PNG；`jar_claim_reward.png` 是主场景奖励按钮的外观，不能当作弹窗存在的证明。
 - `*_marker` 只证明当前页面或奖励归属，**并不表示应该点击该块**。照片预览使用底部图标作证据，但动作落在照片框外。礼物商店、设置、活动和分享成功也用页面标记＋遮罩；可按需额外声明旧版 `popup_close`、`settings_close`、`store_close` 或 `ad_marker`/`ad_close`，不需要为本样本伪造 X 图标。
@@ -53,3 +53,5 @@ cargo test --release --lib vision::tests::bench_missing_720p -- --exact --ignore
 - 领取的不同帧/动画相位放在 `variants` 中；不要把未知绿色按钮标成通用可领取。喂食和玩具是独立页面；玩具条只做页面证据，**不是点击或拖动目标**。
 
 实际得分、插值对照和离线复测命令见 `docs/reward-calibration.md`。
+
+离线入口 `offline_reward_entry` 取底部中央金币堆与倾斜木牌的固定局部，不包含变化的金额。它与离线奖励弹窗 `offline_reward_marker` 是不同目标，都受离线事件开关与免广权益约束。`cat_play_marker` 同时识别选玩具和「请按箭头方向拖动玩具」粉色提示条，二者均等待用户手动操作。

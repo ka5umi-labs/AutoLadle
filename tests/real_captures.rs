@@ -18,7 +18,7 @@ use std::{
 };
 
 const TOP: u32 = 55;
-const HUD: &[u8] = &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28];
+const HUD: &[u8] = &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540];
 // Numeric keys are test-only: the matcher never sees a filename or corpus index.
 const SNAIL: u8 = 30;
 const BUTTERFLY: u8 = 31;
@@ -26,6 +26,24 @@ const MAIL: u8 = 32;
 const FEED: u8 = 33;
 const PLAY: u8 = 34;
 const RECIPE: u8 = 35;
+const DRAG_FIRST: u8 = 36;
+const FEED_START: u8 = 42;
+const FEED_NEXT: u8 = 43;
+const FEED_DONE: u8 = 44;
+const HUD_540: u8 = 45;
+// One continuous private recording. Require every frame if any member is installed.
+const SESSION_540: &[(u8, &str)] = &[
+    (DRAG_FIRST, "client-1796033327836808900.png"),
+    (37, "client-1796033328468860100.png"),
+    (38, "client-1796033329093810900.png"),
+    (39, "client-1796033329668039500.png"),
+    (40, "client-1796033330593444200.png"),
+    (41, "client-1796033331033009900.png"),
+    (FEED_START, "client-1796033332039822300.png"),
+    (FEED_NEXT, "client-1796033333708329600.png"),
+    (FEED_DONE, "client-1796033335274056400.png"),
+    (HUD_540, "client-1796033340492309200.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -42,6 +60,7 @@ fn filename(n: u8) -> String {
     }
     OPTIONAL
         .iter()
+        .chain(SESSION_540)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -69,12 +88,17 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         Ok(_) => {}
     }
     let mut frames = BTreeMap::new();
+    let mut has_session = false;
+    for (_, name) in SESSION_540 {
+        has_session |= dir.join(name).try_exists()?;
+    }
     for n in (1..=29)
         .filter(|n| *n != 27)
         .chain(OPTIONAL.iter().map(|&(n, _)| n))
+        .chain(SESSION_540.iter().filter(|_| has_session).map(|&(n, _)| n))
     {
         let path = dir.join(filename(n));
-        if n >= SNAIL && !path.try_exists()? {
+        if (SNAIL..DRAG_FIRST).contains(&n) && !path.try_exists()? {
             continue;
         }
         let img = image::open(&path)
@@ -86,7 +110,8 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
             match n {
                 1..=10 => (521, 981),
                 11..=29 => (522, 985),
-                _ => (535, 1008),
+                SNAIL..=RECIPE => (535, 1008),
+                _ => (540, 1010),
             },
             "client{n}"
         );
@@ -176,7 +201,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 40);
+    assert_eq!(annotated.len(), 41);
     Ok(())
 }
 
@@ -199,7 +224,7 @@ const fn label(id: &'static str, present: &'static [u8], area: BoxPx) -> Label {
 const LABELS: &[Label] = &[
     label(
         "upgrade",
-        &[2, 3, 4, 5, 6, 7, 9, 12, 28],
+        &[2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540],
         (56, 802, 82, 837),
     ),
     label("collect_dishes", HUD, (10, 965, 510, 985)),
@@ -212,7 +237,7 @@ const LABELS: &[Label] = &[
     label("frog_prince", &[6, 7], (16, 343, 69, 397)),
     label(
         "butterfly",
-        &[2, 3, 4, 5, 6, 7, 9, 13, 28],
+        &[2, 3, 4, 5, 6, 7, 9, 13, 28, HUD_540],
         (13, 350, 68, 459),
     ),
     label("event_snail", &[2, 3, 4, 5, 28], (11, 345, 70, 399)),
@@ -249,14 +274,31 @@ const LABELS: &[Label] = &[
         &[10, BUTTERFLY],
         (222, 473, 294, 536),
     ),
+    label("offline_reward_entry", &[2, HUD_540], (211, 834, 297, 903)),
     label("offline_reward_marker", &[11], (174, 347, 350, 419)),
     label("snail_reward_marker", &[29, SNAIL], (177, 440, 347, 506)),
     label("jar_reward_marker", &[12], (176, 596, 412, 650)),
     label("jar_claim_reward", &[12], (226, 641, 362, 697)),
-    label("cat_feed_marker", &[FEED], (170, 287, 376, 319)),
-    label("cat_feed_x2", &[FEED], (147, 716, 279, 769)),
-    label("cat_feed_normal", &[FEED], (283, 716, 392, 769)),
-    label("cat_play_marker", &[PLAY], (120, 678, 416, 718)),
+    label(
+        "cat_feed_marker",
+        &[FEED, FEED_START, FEED_NEXT, FEED_DONE],
+        (170, 287, 376, 319),
+    ),
+    label(
+        "cat_feed_x2",
+        &[FEED, FEED_START, FEED_NEXT],
+        (147, 716, 279, 769),
+    ),
+    label(
+        "cat_feed_normal",
+        &[FEED, FEED_START, FEED_NEXT],
+        (283, 716, 392, 769),
+    ),
+    label(
+        "cat_play_marker",
+        &[PLAY, DRAG_FIRST, 37, 38, 39, 40, 41],
+        (120, 678, 416, 718),
+    ),
     label("share_success", &[26], (63, 482, 458, 545)),
 ];
 
@@ -302,27 +344,25 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
         .iter()
         .any(|&(cx, cy)| cx.abs_diff(x).pow(2) + cy.abs_diff(y).pow(2) <= 20 * 20)
 }
-fn check_coin(n: u8, (cx, cy): (u32, u32), (x, y): (u32, u32)) {
-    let slot = |p: u32| (p.saturating_sub(13) / 62).min(7);
-    assert_eq!(
-        slot(cx),
-        slot(x),
-        "client{n}: price and dish belong to different slots"
-    );
-    assert!(
-        y < cy && (917..=960).contains(&y),
-        "client{n}: dish target ({x},{y}) still on price / off shelf"
-    );
-    let bowl_x = 44 + 62 * slot(cx);
-    assert!(
-        x.abs_diff(bowl_x) <= 20,
-        "client{n}: action misses dish body: {x} vs {bowl_x}"
-    );
+// Recognition still has to find a real price coin, even though dispatch targets slot one.
+fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
+    let (first, pitch, height) = match n {
+        HUD_540 => (27, 64, 1010),
+        1..=10 => (29, 62, 981),
+        _ => (26, 62, 985),
+    };
+    (0..8).any(|slot| x.abs_diff(first + pitch * slot) <= 10)
+        && (height - 14..height - 3).contains(&y)
 }
 
 // Exact rectangles of the pictured controls, in the original uncropped client.
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
+        (HUD_540, "offline_reward_entry") => (220, 851, 311, 929),
+        (HUD_540, "collect_dishes") => (13, 991, 525, 1010),
+        (HUD_540, "upgrade") => (57, 829, 84, 857),
+        (HUD_540, "daily_mission") => (480, 174, 519, 208),
+        (HUD_540, "recipe_book") => (398, 849, 450, 901),
         (8 | 10 | 29, "claim_reward") => (193, 546, 328, 609),
         (11, "claim_reward") => (192, 612, 330, 674),
         (12, "claim_reward" | "jar_claim_reward") => (225, 641, 363, 698),
@@ -421,13 +461,17 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                         l.id
                     ))
                 })?;
-                if l.id == "collect_dishes" {
-                    check_coin(n, (x, y), project(action));
+                if l.id == "collect_dishes" && !on_shelf_coin(n, x, y) {
+                    mistakes.push(format!(
+                        "{} @ {pct}%: ({x},{y}) misses the shelf coins",
+                        filename(n)
+                    ));
                 }
                 if matches!(
                     l.id,
                     "recipe_upgrade_btn"
                         | "recipe_book"
+                        | "offline_reward_entry"
                         | "claim_reward"
                         | "jar_claim_reward"
                         | "cat_feed_x2"
@@ -436,6 +480,7 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                 ) {
                     let bounds = match l.id {
                         "recipe_upgrade_btn" => recipe_core(n),
+                        "recipe_book" if n == HUD_540 => (402, 859, 438, 896),
                         "recipe_book" => (388, 836, 423, 873),
                         _ => bounds,
                     };
@@ -1018,7 +1063,7 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
     // Still following after 9.999 seconds, even though other HUD work is enabled.
     assert_eq!(timeout.action(13, 9999)?.id, "event_center");
     // The late attempt must not reset the ten-second deadline.
-    timeout.click(13, 10_000, "collect_dishes")?;
+    timeout.target(13, 10_000, "collect_dishes", ActionKind::RapidTap)?;
     Ok(())
 }
 #[test]
@@ -1034,21 +1079,177 @@ fn real_corpus_action_replays_never_send_input() -> Result<()> {
     bubble.c.random_events.recipe_bubble = true;
     let a = bubble.click(5, 1000, "recipe_bubble")?;
     assert!(on_bubble(5, a.x, a.y + TOP));
-    let mut dishes = Flow::new(&mut corpus);
-    dishes.c.features.auto_collect_dishes = true;
-    for (n, t) in [(2, 0), (5, 1100), (28, 2200)] {
-        let a = dishes.click(n, t, "collect_dishes")?;
-        assert!(
-            (917..=960).contains(&(a.y + TOP)),
-            "dish input landed at the price: {a:?}"
-        );
-    }
     let mut upgrade = Flow::new(&mut corpus);
     upgrade.c.features.auto_upgrade = true;
     upgrade.target(2, 0, "upgrade", ActionKind::HoldUntilGone)?;
     upgrade.idle(13, 3000)?;
     upgrade.c.upgrade.mode = UpgradeMode::Click;
     upgrade.click(28, 6000, "upgrade")?;
+    Ok(())
+}
+
+// Check the complete allowable receipt rectangle: the live executor accepts a
+// slightly rounded cursor only inside these bounds. No OS receipt is fabricated.
+fn assert_first_slot(a: Action, n: u8, f: &FrameBuffer, original: &FrameBuffer) -> Result<()> {
+    assert_eq!((a.id, a.kind), ("collect_dishes", ActionKind::RapidTap));
+    let core = match n {
+        2 => (31, 926, 60, 953),       // discounted plate
+        5 => (31, 925, 58, 954),       // bottle
+        28 => (26, 932, 64, 957),      // plate
+        HUD_540 => (32, 951, 62, 986), // bottle below the offline pile
+        _ => return Err(problem("missing first-slot body annotation")),
+    };
+    let r = a
+        .bounds
+        .to_client(TOP, f.width, f.height + TOP)
+        .ok_or_else(|| problem("dish input bounds escaped client"))?;
+    assert!(r.contains(a.x, a.y + TOP));
+    for (x, y) in [
+        (r.x, r.y),
+        (r.x + r.width - 1, r.y + r.height - 1),
+        (a.x, a.y + TOP),
+    ] {
+        let (raw_x, raw_y) = original_point(x, y - TOP, f, original);
+        assert!(
+            inside(core, raw_x, raw_y),
+            "{}: ({raw_x},{raw_y}) outside first dish {core:?}: {r:?}",
+            filename(n)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rapid_sale_dispatches_only_inside_first_dish_even_for_a_far_right_price() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut c = isolated();
+    c.features.auto_collect_dishes = true;
+    for n in [2, 5, 28, HUD_540] {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        for permille in SCALES {
+            let f = scaled(original, permille)?;
+            corpus.cache.prepare(f.width, f.height)?;
+            let a = observe(
+                &mut AutomationEngine::new(),
+                &c,
+                &f,
+                &corpus.cache,
+                Instant::now(),
+            )?
+            .ok_or_else(|| problem(format!("{} @ {permille}: missing rapid sale", filename(n))))?;
+            assert_first_slot(a, n, &f, original)?;
+        }
+    }
+    let (f, cache) = corpus.select(5)?;
+    let mut right = fixture(f);
+    paint(
+        &mut right,
+        Rect {
+            x: 0,
+            y: f.height - 18,
+            width: 448, // client5: the eighth price coin spans x≈453..466.
+            height: 18,
+        },
+        [183, 148, 130],
+    );
+    assert!(right.refresh_gray());
+    let coin = cache
+        .detect("collect_dishes", &right)
+        .ok_or_else(|| problem("expected price in rightmost slot"))?;
+    assert!(inside(
+        (451, 964, 468, 981),
+        coin.x + coin.width / 2,
+        TOP + coin.y + coin.height / 2
+    ));
+    let mut engine = AutomationEngine::new();
+    let now = Instant::now();
+    let a = observe(&mut engine, &c, &right, cache, now)?
+        .ok_or_else(|| problem("missing rightmost price dispatch"))?;
+    assert_first_slot(a, 5, &right, f)?;
+    paint(
+        &mut right,
+        Rect {
+            x: 0,
+            y: f.height - 18,
+            width: f.width,
+            height: 18,
+        },
+        [183, 148, 130],
+    );
+    assert!(right.refresh_gray());
+    assert!(observe(&mut engine, &c, &right, cache, now + Duration::from_secs(2))?.is_none());
+    Ok(())
+}
+
+#[test]
+fn real_offline_pile_preempts_hud_waits_for_modal_and_checks_each_permission() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    for n in [2, HUD_540] {
+        if !corpus.frames.contains_key(&n) {
+            continue;
+        }
+        let mut run = Flow::new(&mut corpus);
+        run.c = AppConfig::default();
+        run.c.privileges.ad_free_pass = true;
+        run.c.features.auto_random_events = true;
+        run.c.random_events.offline_reward = true;
+        run.c.random_events.butterfly = true;
+        run.c.random_events.event_snail = true;
+        run.click(n, 0, "offline_reward_entry")?;
+        run.idle(n, 120)?; // already tapped; let the panel animate instead of selling or upgrading
+        run.click(11, 800, "claim_reward")?;
+        for (pass, master, offline) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut gated = Flow::new(&mut corpus);
+            gated.c.privileges.ad_free_pass = pass;
+            gated.c.features.auto_random_events = master;
+            gated.c.random_events.offline_reward = offline;
+            gated.c.features.auto_collect_dishes = true;
+            gated.target(n, 0, "collect_dishes", ActionKind::RapidTap)?;
+            gated.backdrop(11, 800)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn real_drag_sequence_stays_manual_and_transitions_to_feeding() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    if !corpus.frames.contains_key(&DRAG_FIRST) {
+        return Ok(());
+    }
+    for pass in [false, true] {
+        let mut flow = Flow::new(&mut corpus);
+        flow.c = AppConfig::default();
+        flow.c.privileges.ad_free_pass = pass;
+        flow.c.features.auto_random_events = true;
+        flow.c.random_events.cat_feed = true;
+        for n in DRAG_FIRST..FEED_START {
+            flow.idle(n, u64::from(n - DRAG_FIRST) * 500)?;
+        }
+        flow.click(
+            FEED_START,
+            3000,
+            if pass {
+                "cat_feed_x2"
+            } else {
+                "cat_feed_normal"
+            },
+        )?;
+        flow.idle(FEED_NEXT, 3100)?; // Same buttons still visible; don't collect twice in two frames.
+        flow.idle(FEED_DONE, 5000)?; // Voucher toast above the hearts; no button remains.
+    }
     Ok(())
 }
 

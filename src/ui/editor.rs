@@ -35,7 +35,7 @@ pub(super) fn features(ui: &mut Ui, cfg: &mut AppConfig) -> bool {
             for (label, value) in [
                 ("自动升级", &mut f.auto_upgrade),
                 ("研究食谱", &mut f.auto_recipe_upgrade),
-                ("收取料理", &mut f.auto_collect_dishes),
+                ("第一格连点售卖料理", &mut f.auto_collect_dishes),
                 ("日常任务", &mut f.auto_daily_tasks),
                 ("随机事件", &mut f.auto_random_events),
                 ("异常弹窗恢复", &mut f.auto_popup_recovery),
@@ -66,13 +66,13 @@ pub(super) fn features(ui: &mut Ui, cfg: &mut AppConfig) -> bool {
                 }
             });
             if matches!(up.mode, UpgradeMode::LongPress) {
-                ui.label("一次按住，直到按钮变灰或消失后松开。单次最长 45 秒。");
+                ui.label("一次按住，白闪和金闪期间继续升级。食谱连续三次确认灰态、设施连续四次确认卡片消失后松开。单次最长 45 秒。");
                 ui.weak("暂停、退出、窗口失焦或移开鼠标会中断长按。设施升级也会为可领取的离线收益和罐子精灵让位。");
                 let mut first_probe_ms = up.long_press_min_ms.clamp(250, 2000);
                 if ui.add(egui::Slider::new(&mut first_probe_ms, 250..=2000)
                     .text("首次检查按钮")
                     .suffix(" ms"))
-                    .on_hover_text("从按下开始计时。首次检查后约每 200 ms 检查一次，连续两次未找到可升级按钮就松开。输入保护从按下时即生效。")
+                    .on_hover_text("从按下开始计时。首次检查后约每 200 ms 检查一次，结合按钮底色和卡片光效决定是否松开。输入保护从按下时即生效。")
                     .changed()
                 {
                     up.long_press_min_ms = first_probe_ms;
