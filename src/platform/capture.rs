@@ -184,7 +184,7 @@ impl FrameCapturer {
         let hwnd = checked_hwnd(window, false)?;
         let (r, p, w, h) = geometry(hwnd)?;
         if (w, h) != (window.client_width, window.client_height) {
-            return Err(fail("Client size changed; refresh target"));
+            return Err(crate::error::AppError::CaptureGeometryChanged);
         }
         let width = r
             .right
@@ -226,7 +226,7 @@ impl FrameCapturer {
             );
             checked_hwnd(window, true)?;
             if geometry(hwnd)? != (r, p, w, h) {
-                return Err(fail("Window moved before screen capture"));
+                return Err(crate::error::AppError::CaptureGeometryChanged);
             }
             // SAFETY: all handles are local and valid. Never read outside the
             // virtual desktop (BitBlt can leave out-of-bounds pixels unchanged).
@@ -266,7 +266,7 @@ impl FrameCapturer {
             checked_hwnd(window, true)?;
         }
         if geometry(hwnd)? != (r, p, w, h) {
-            return Err(fail("Discarding capture: window geometry changed"));
+            return Err(crate::error::AppError::CaptureGeometryChanged);
         }
         Ok(&self.frame)
     }

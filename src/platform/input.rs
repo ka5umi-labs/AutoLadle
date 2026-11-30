@@ -4,7 +4,10 @@ use super::{
 };
 use crate::{error::Result, vision::roi::Rect};
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -41,6 +44,15 @@ pub struct InputReceipt {
     /// Elapsed time from successful LEFTDOWN submission through successful LEFTUP.
     pub hold_ms: u64,
 }
+
+/// Normal completion of a visually monitored press. Interruptions carry an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HoldEnd {
+    Probe,
+    Limit,
+}
+
+const HOLD_LIMIT: Duration = Duration::from_secs(45);
 
 fn send(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32) -> Result<()> {
     let input = INPUT {
@@ -217,13 +229,151 @@ impl Win32InputController {
         window: &WindowInfo,
         require_foreground: bool,
     ) -> Result<InputReceipt> {
+        let input = InputAttempt {
+            destination,
+            smooth_steps,
+            cancellation,
+            window,
+            require_foreground,
+        };
+        let (receipt, _) = input.submit(hold_duration(duration), |_| Ok(true))?;
+        Ok(receipt)
+    }
+
+    /// The caller retains its thread-affine capture resources. Only the input
+    /// thread touches the mouse and it can release it during a blocked probe.
+    pub(crate) fn hold_while(
+        destination: ClientTarget,
+        min_hold: Duration,
+        smooth_steps: u32,
+        cancellation: &AtomicBool,
+        window: &WindowInfo,
+        should_continue: impl FnMut() -> Result<bool>,
+    ) -> Result<(InputReceipt, HoldEnd)> {
+        let input = InputAttempt {
+            destination,
+            smooth_steps,
+            cancellation,
+            window,
+            require_foreground: true,
+        };
+        with_probes(
+            min_hold.clamp(Duration::from_millis(250), Duration::from_secs(2)),
+            |poll| input.submit(HOLD_LIMIT, poll),
+            should_continue,
+        )
+    }
+}
+
+/// One request may be in flight. The input thread never waits for a channel
+/// operation. The caller blocks between probes, including during mouse travel.
+fn with_probes<T: Send>(
+    first: Duration,
+    drive: impl FnOnce(&mut dyn FnMut(Duration) -> Result<bool>) -> Result<T> + Send,
+    mut probe: impl FnMut() -> Result<bool>,
+) -> Result<T> {
+    thread::scope(|scope| {
+        let (request, requests) = mpsc::sync_channel(1);
+        let (answer, answers) = mpsc::sync_channel(1);
+        let input = thread::Builder::new()
+            .name("autoladle-hold".into())
+            .spawn_scoped(scope, move || {
+                let mut next = first;
+                let mut pending = false;
+                drive(&mut |elapsed| {
+                    if pending {
+                        match answers.try_recv() {
+                            Ok(result) => {
+                                pending = false;
+                                return result;
+                            }
+                            Err(mpsc::TryRecvError::Empty) => (),
+                            Err(mpsc::TryRecvError::Disconnected) => {
+                                return Err(fail("Hold probe disconnected"));
+                            }
+                        }
+                    } else if elapsed >= next {
+                        request
+                            .try_send(())
+                            .map_err(|e| fail(format_args!("Hold probe request: {e}")))?;
+                        // Schedule start-to-start. Never overlap probes, even if a capture
+                        // takes longer than the interval on a busy renderer.
+                        next = elapsed + Duration::from_millis(rand::random_range(180..=240));
+                        pending = true;
+                    }
+                    Ok(true)
+                })
+            })?;
+        while requests.recv().is_ok() {
+            if let Err(late) = answer.send(probe()) {
+                tracing::warn!("Hold ended before the pending probe returned: {:?}", late.0);
+                break;
+            }
+        }
+        input
+            .join()
+            .map_err(|_| fail("Hold input thread panicked"))?
+    })
+}
+
+/// Always attempt LEFTUP before reporting the stop condition, including a
+/// failed guard or probe. The caller keeps its RAII guard armed if LEFTUP fails.
+fn supervise_press(
+    limit: Duration,
+    mut guard: impl FnMut() -> Result<()>,
+    mut poll: impl FnMut(Duration) -> Result<bool>,
+    elapsed: impl Fn() -> Duration,
+    mut sleep: impl FnMut(Duration),
+    release: impl FnOnce() -> Result<()>,
+) -> Result<(u64, HoldEnd)> {
+    let outcome = (|| loop {
+        guard()?;
+        let held = elapsed();
+        if held >= limit {
+            return Ok(HoldEnd::Limit);
+        }
+        if !poll(held)? {
+            return Ok(HoldEnd::Probe);
+        }
+        sleep(POLL.min(limit.saturating_sub(elapsed())));
+    })();
+    let released = release();
+    let hold_ms = u64::try_from(elapsed().as_millis()).unwrap_or(u64::MAX);
+    if let Err(e) = released {
+        return Err(fail(format_args!(
+            "LEFTUP failed: {e}; hold_ms={hold_ms}; stop={outcome:?}"
+        )));
+    }
+    outcome
+        .map(|end| (hold_ms, end))
+        .map_err(|e: crate::error::AppError| {
+            tracing::warn!(hold_ms, "LEFTUP after interrupted press: {e}");
+            fail(format_args!("{e}; LEFTUP submitted, hold_ms={hold_ms}"))
+        })
+}
+
+struct InputAttempt<'a> {
+    destination: ClientTarget,
+    smooth_steps: u32,
+    cancellation: &'a AtomicBool,
+    window: &'a WindowInfo,
+    require_foreground: bool,
+}
+impl InputAttempt<'_> {
+    fn position(&self) -> Result<impl Fn() -> Result<(u32, u32)> + '_> {
+        let Self {
+            destination,
+            smooth_steps,
+            cancellation,
+            window,
+            require_foreground,
+        } = *self;
         let (x, y) = (destination.x, destination.y);
         destination.check((x, y))?;
         check_cancel(cancellation)?;
         let hwnd = checked_hwnd(window, require_foreground)?;
         let origin = client_origin(hwnd, window)?;
         let end = target(origin, window, x, y)?;
-        let duration = hold_duration(duration);
         hit(hwnd, end)?;
         let start = cursor()?;
         let steps = smooth_steps.clamp(1, 128);
@@ -260,7 +410,7 @@ impl Win32InputController {
         ) {
             return Err(fail("Input cancelled during pointer settle"));
         }
-        let guard = || -> Result<(u32, u32)> {
+        Ok(move || {
             checked_hwnd(window, require_foreground)?;
             if client_origin(hwnd, window)? != origin {
                 return Err(fail("Client origin moved"));
@@ -275,36 +425,49 @@ impl Win32InputController {
             hit(hwnd, actual)?;
             check_cancel(cancellation)?;
             Ok(client)
-        };
-        // SAFETY: query only key state; never release a button already held by the user.
-        if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
-            return Err(fail("Left button already in use"));
-        }
-        let (client_x, client_y) = guard()?;
-        send(MOUSEEVENTF_LEFTDOWN, 0, 0)?;
-        let mut pressed = Pressed(true);
-        let started = Instant::now();
-        loop {
-            guard()?;
-            let left = duration.saturating_sub(started.elapsed());
-            if left.is_zero() {
-                break;
+        })
+    }
+
+    fn submit(
+        self,
+        limit: Duration,
+        poll: impl FnMut(Duration) -> Result<bool>,
+    ) -> Result<(InputReceipt, HoldEnd)> {
+        let begin = || {
+            let guard = self.position()?;
+            // SAFETY: query only key state; never release a button already held by the user.
+            if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
+                return Err(fail("Left button already in use"));
             }
-            thread::sleep(left.min(POLL));
+            let client = guard()?;
+            send(MOUSEEVENTF_LEFTDOWN, 0, 0)?;
+            Ok((Pressed(true), Instant::now(), client, guard))
+        };
+        let (mut pressed, started, (client_x, client_y), guard) =
+            begin().map_err(|e| fail(format_args!("LEFTDOWN not submitted, hold_ms=0: {e}")))?;
+        let (hold_ms, end) = supervise_press(
+            limit,
+            || guard().map(|_| ()),
+            poll,
+            || started.elapsed(),
+            thread::sleep,
+            || pressed.release(),
+        )?;
+        if end == HoldEnd::Limit && limit == HOLD_LIMIT {
+            tracing::info!(hold_ms, "已达到持续长按安全上限，已释放左键");
         }
-        pressed.release()?;
         let receipt = InputReceipt {
             client_x,
             client_y,
-            hold_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            hold_ms,
         };
         // Both input events are already submitted. Cancellation now skips only
         // the remaining inter-tap delay; reporting failure could cause a retry.
         wait_uncancelled(
             Duration::from_millis(rand::random_range(10..=20)),
-            cancellation,
+            self.cancellation,
         );
-        Ok(receipt)
+        Ok((receipt, end))
     }
 }
 
@@ -400,6 +563,108 @@ mod tests {
     fn cancelled_delay_does_not_wait_for_deadline() {
         let flag = AtomicBool::new(true);
         assert!(!wait_uncancelled(Duration::MAX, &flag));
+    }
+    // The simulated probe can only return after the input thread submits UP.
+    // The virtual clock advances without a wall-clock sleep. A timeout on the
+    // test rendezvous turns a regression into a failure instead of a hung test.
+    fn stalled_probe(cancel_during_probe: bool) -> Result<()> {
+        use std::cell::Cell;
+        let first = Duration::from_millis(250);
+        let timeout = Duration::from_secs(3);
+        let flag = AtomicBool::new(false);
+        let cancellation = &flag;
+        let (started, probe_started) = mpsc::sync_channel(1);
+        let (release, released) = mpsc::sync_channel(1);
+        let saw_release = Cell::new(false);
+        let result = with_probes(
+            first,
+            move |poll| {
+                let clock = Cell::new(Duration::ZERO);
+                supervise_press(
+                    HOLD_LIMIT,
+                    || check_cancel(cancellation),
+                    poll,
+                    || clock.get(),
+                    |delay| {
+                        assert!(delay <= POLL);
+                        if clock.get() == first {
+                            assert!(probe_started.recv_timeout(timeout).is_ok());
+                        }
+                        clock.set(clock.get() + delay);
+                    },
+                    || release.send(()).map_err(fail),
+                )
+            },
+            || {
+                flag.store(cancel_during_probe, Ordering::Release);
+                started.send(()).map_err(fail)?;
+                released.recv_timeout(timeout).map_err(fail)?;
+                saw_release.set(true);
+                Ok(true)
+            },
+        );
+        assert!(saw_release.get());
+        if cancel_during_probe {
+            let reason = result
+                .err()
+                .ok_or_else(|| fail("Expected cancellation"))?
+                .to_string();
+            assert!(reason.contains("Input cancelled"));
+            assert!(reason.contains("LEFTUP submitted, hold_ms=255"));
+        } else {
+            assert_eq!(result?, (45_000, HoldEnd::Limit));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_releases_during_blocked_probe() -> Result<()> {
+        stalled_probe(true)
+    }
+
+    #[test]
+    fn deadline_releases_during_blocked_probe() -> Result<()> {
+        stalled_probe(false)
+    }
+
+    #[test]
+    fn probe_stop_and_error_both_release_once() -> Result<()> {
+        use std::cell::Cell;
+        for error in [false, true] {
+            let clock = Cell::new(Duration::ZERO);
+            let release_count = Cell::new(0);
+            let result = supervise_press(
+                HOLD_LIMIT,
+                || Ok(()),
+                |held| {
+                    if held < POLL {
+                        Ok(true)
+                    } else if error {
+                        Err(fail("Capture failed"))
+                    } else {
+                        Ok(false)
+                    }
+                },
+                || clock.get(),
+                |delay| clock.set(clock.get() + delay),
+                || {
+                    release_count.set(release_count.get() + 1);
+                    Ok(())
+                },
+            );
+            assert_eq!(release_count.get(), 1);
+            if error {
+                let reason = result
+                    .err()
+                    .ok_or_else(|| fail("Expected capture error"))?
+                    .to_string();
+                assert!(reason.contains("Capture failed"));
+                assert!(reason.contains("hold_ms=5"));
+            } else {
+                assert_eq!(result?, (5, HoldEnd::Probe));
+            }
+        }
+        Ok(())
     }
     #[test]
     fn negative_virtual_origin_roundtrips() -> Result<()> {

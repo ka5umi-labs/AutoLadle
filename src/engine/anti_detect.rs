@@ -9,10 +9,6 @@ fn between(rng: &mut impl Rng, a: u64, b: u64) -> u64 {
     rng.random_range(a.min(b)..=a.max(b))
 }
 
-pub(super) fn hold_time(rng: &mut impl Rng, min_ms: u64, max_ms: u64) -> u64 {
-    between(rng, min_ms, max_ms)
-}
-
 /// Sample two independent triangular variates inside a half-open client rect.
 /// Empty rectangles have no click target. On tiny rectangles retain the center.
 pub fn sample_point(rng: &mut impl Rng, rect: Rect, margin: f32) -> Option<(u32, u32)> {

@@ -12,9 +12,13 @@ auto_random_events = true
 auto_popup_recovery = true
 
 [upgrade]
-# Click：单击；LongPress：在下列区间内长按。
+# 设施与食谱升级共用此设置。Click 每次短按一次（45–85 ms）。
+# LongPress 一次按住，按钮变灰或消失后松开，单次安全上限 45 秒。
+# 暂停、退出、窗口失焦或移开鼠标可随时中断。
 mode = "LongPress"
+# 按下到首次检查按钮的时间。运行时限制在 250–2000 ms，后续约每 200 ms 检查。
 long_press_min_ms = 450
+# 旧配置兼容字段，不限制持续长按时长。保留原值即可；手动编辑时保持 max >= min。
 long_press_max_ms = 900
 cooldown_ms = 1600
 
@@ -32,9 +36,10 @@ cat_feed = true
 # 下列项目同时要求 ad_free_pass；只声明账号实际已有的权益。
 butterfly = false
 event_snail = false
+# 同时启用免广、随机事件和对应开关时，离线收益与罐子精灵优先于其他奖励，能打断设施升级。
 offline_reward = false
-frog_prince = false
 jar_fairy = false
+frog_prince = false
 double_reward = false
 
 [anti_detect]

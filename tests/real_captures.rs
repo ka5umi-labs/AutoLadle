@@ -1,7 +1,7 @@
 //! Corpus oracle: annotations are in ORIGINAL screenshot pixels, independent of the manifest.
 //! No HWND, mouse input, wall-clock sleeps or user override templates are used here.
 use autoladle::{
-    config::AppConfig,
+    config::{AppConfig, UpgradeMode},
     engine::state_machine::{
         Action, ActionExecutor, ActionKind, AutomationEngine, Detection, VisionDetector,
     },
@@ -640,12 +640,12 @@ impl<'a> Flow<'a> {
             .ok_or_else(|| problem(format!("expected input on client{n} at {ms}ms, got None")))
     }
     fn click(&mut self, n: u8, ms: u64, id: &str) -> Result<Action> {
+        self.target(n, ms, id, ActionKind::Click)
+    }
+    fn target(&mut self, n: u8, ms: u64, id: &str, kind: ActionKind) -> Result<Action> {
         let a = self.action(n, ms)?;
-        assert_eq!(
-            (a.kind, a.id),
-            (ActionKind::Click, id),
-            "client{n} @ {ms}ms"
-        );
+        assert_eq!((a.kind, a.id), (kind, id), "client{n} @ {ms}ms");
+        assert_eq!(a.hold_ms, None, "{id}: unexpected fixed hold duration");
         if let Some(l) = LABELS.iter().find(|l| l.id == id)
             && id != "collect_dishes"
         {
@@ -847,11 +847,9 @@ fn panel_flows(corpus: &mut Corpus) -> Result<()> {
     recipe.idle(2, 0)?;
     recipe.c.features.auto_recipe_upgrade = true;
     recipe.click(2, 2000, "recipe_book")?;
-    let hold = recipe.click(18, 3500, "recipe_upgrade_btn")?.hold_ms;
-    assert!(hold.is_some_and(|t| {
-        (recipe.c.upgrade.long_press_min_ms..=recipe.c.upgrade.long_press_max_ms).contains(&t)
-    }));
-    recipe.backdrop(19, 5500)?;
+    recipe.c.upgrade.long_press_min_ms = 250;
+    recipe.target(18, 3500, "recipe_upgrade_btn", ActionKind::HoldUntilGone)?;
+    recipe.backdrop(19, 4000)?; // First grey observation; no second upgrade or close timer.
     let mut mail = Flow::new(corpus);
     mail.c.features.auto_daily_tasks = true;
     mail.idle(28, 0)?;
@@ -1030,14 +1028,6 @@ fn real_corpus_action_replays_never_send_input() -> Result<()> {
     };
     panel_flows(&mut corpus)?;
     reward_flows(&mut corpus)?;
-    let mut balloon = Flow::new(&mut corpus);
-    balloon.c.features.auto_random_events = true;
-    balloon.c.random_events.hot_air_balloon = true;
-    // Jar and balloon coexist. No pass: don't press the green x20 or a nonexistent backdrop.
-    let a = balloon.action(12, 0)?;
-    assert_eq!(a.id, "hot_air_balloon");
-    assert!(matches!(a.kind, ActionKind::Burst(3..=5)));
-    assert!(inside((58, 55, 450, 361), a.x, a.y + TOP));
     let mut bubble = Flow::new(&mut corpus);
     bubble.c.features.auto_random_events = true;
     bubble.idle(5, 0)?;
@@ -1055,8 +1045,9 @@ fn real_corpus_action_replays_never_send_input() -> Result<()> {
     }
     let mut upgrade = Flow::new(&mut corpus);
     upgrade.c.features.auto_upgrade = true;
-    upgrade.click(2, 0, "upgrade")?;
+    upgrade.target(2, 0, "upgrade", ActionKind::HoldUntilGone)?;
     upgrade.idle(13, 3000)?;
+    upgrade.c.upgrade.mode = UpgradeMode::Click;
     upgrade.click(28, 6000, "upgrade")?;
     Ok(())
 }
@@ -1206,8 +1197,12 @@ fn recipe_panel_dispatch_targets_the_button_core_never_the_grey_control() -> Res
             }
             assert_eq!(
                 (a.kind, a.id),
-                (ActionKind::Click, "recipe_upgrade_btn"),
+                (ActionKind::HoldUntilGone, "recipe_upgrade_btn"),
                 "{ctx}"
+            );
+            assert_eq!(
+                a.hold_ms, None,
+                "{ctx}: continuous hold has no fixed duration"
             );
             let r = a.bounds;
             assert!(r.width > 0 && r.height > 0, "{ctx}: empty action bounds");
@@ -1225,6 +1220,176 @@ fn recipe_panel_dispatch_targets_the_button_core_never_the_grey_control() -> Res
                     recipe_core(n)
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reported_recipe_hold_closes_on_first_grey_frame_at_same_window_size() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let Some(ready) = corpus.frames.get(&RECIPE) else {
+        return Ok(());
+    };
+    // The reported capture has no grey companion. Project the genuine exhausted
+    // client19 panel to exactly the same canvas, keeping resize out of this transition.
+    let grey = scaled(
+        corpus
+            .frames
+            .get(&19)
+            .ok_or_else(|| problem("missing grey recipe"))?,
+        1025,
+    )?;
+    assert_eq!((ready.width, ready.height), (grey.width, grey.height));
+    corpus.cache.prepare(ready.width, ready.height)?;
+    assert!(corpus.cache.detect("recipe_marker", &grey).is_some());
+    assert!(corpus.cache.detect("recipe_upgrade_btn", &grey).is_none());
+    let mut c = isolated();
+    c.features.auto_recipe_upgrade = true;
+    c.upgrade.long_press_min_ms = 250;
+    let start = Instant::now();
+    let mut engine = AutomationEngine::new();
+    let a = observe(&mut engine, &c, ready, &corpus.cache, start)?
+        .ok_or_else(|| problem("reported live frame did not arm upgrade hold"))?;
+    assert_eq!(
+        (a.kind, a.id, a.hold_ms),
+        (ActionKind::HoldUntilGone, "recipe_upgrade_btn", None)
+    );
+    let a = observe(
+        &mut engine,
+        &c,
+        &grey,
+        &corpus.cache,
+        start + Duration::from_millis(500),
+    )?
+    .ok_or_else(|| problem("grey recipe waited for an extra panel cooldown"))?;
+    assert_eq!((a.kind, a.id), (ActionKind::ClickBackdrop, "recipe_marker"));
+    assert!(backdrops(&grey).contains(&a.bounds));
+
+    c.upgrade.mode = UpgradeMode::Click;
+    let a = observe(
+        &mut AutomationEngine::new(),
+        &c,
+        ready,
+        &corpus.cache,
+        start,
+    )?
+    .ok_or_else(|| problem("click-mode recipe action missing"))?;
+    assert_eq!(
+        (a.kind, a.id, a.hold_ms),
+        (ActionKind::Click, "recipe_upgrade_btn", None)
+    );
+    Ok(())
+}
+
+#[test]
+fn jar_competes_with_the_live_balloon_and_preempts_pending_followup() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    for (pass, jar_enabled) in [(true, true), (false, true), (true, false)] {
+        let mut run = Flow::new(&mut corpus);
+        run.c.features.auto_random_events = true;
+        run.c.privileges.ad_free_pass = pass;
+        run.c.random_events.jar_fairy = jar_enabled;
+        run.c.random_events.hot_air_balloon = true;
+        if pass {
+            run.c.random_events.event_snail = true;
+            run.click(28, 0, "event_snail")?;
+        }
+        let a = run.action(12, 1000)?;
+        if pass && jar_enabled {
+            assert_eq!(a.kind, ActionKind::Click);
+            assert!(matches!(a.id, "claim_reward" | "jar_claim_reward"));
+            assert!(inside((225, 641, 363, 698), a.x, a.y + TOP));
+        } else {
+            assert_eq!(a.id, "hot_air_balloon");
+            assert!(matches!(a.kind, ActionKind::Burst(3..=5)));
+            assert!(inside((58, 55, 450, 361), a.x, a.y + TOP));
+        }
+        run.idle(13, 2500)?; // No stale event_center after the jar frame.
+    }
+    Ok(())
+}
+
+// Deliberately compose conflicting observations from equal-size real frames. Copy the
+// actual recognized pixels and require both markers to survive the production matcher.
+fn paste_detection(
+    dst: &mut FrameBuffer,
+    src: &FrameBuffer,
+    cache: &TemplateCache,
+    id: &str,
+) -> Result<()> {
+    assert_eq!((dst.width, dst.height), (src.width, src.height));
+    let r = cache
+        .detect(id, src)
+        .ok_or_else(|| problem(format!("missing source {id}")))?;
+    for y in r.y..r.y + r.height {
+        let start = ((y * src.width + r.x) * 4) as usize;
+        let end = start + r.width as usize * 4;
+        dst.rgba[start..end].copy_from_slice(&src.rgba[start..end]);
+    }
+    assert!(dst.refresh_gray());
+    Ok(())
+}
+
+#[test]
+fn offline_reward_preempts_other_panels_but_respects_photo_safety() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let offline = corpus
+        .frames
+        .get(&11)
+        .ok_or_else(|| problem("missing offline frame"))?;
+    for (n, marker) in [
+        (14, "store_marker"),
+        (17, "mail_marker"),
+        (25, "camera_preview"),
+        (26, "share_success"),
+        (29, "snail_reward_marker"),
+    ] {
+        let (panel, cache) = corpus.select(n)?;
+        let mut frame = fixture(offline);
+        paste_detection(&mut frame, panel, cache, marker)?;
+        for id in [marker, "offline_reward_marker", "claim_reward"] {
+            assert!(cache.detect(id, &frame).is_some(), "composite lacks {id}");
+        }
+        for pass in [true, false] {
+            let mut run = Flow::new(&mut corpus);
+            run.c.privileges.ad_free_pass = pass;
+            run.c.features.auto_daily_tasks = true;
+            run.c.tasks.mail_or_gift = true;
+            run.c.features.auto_random_events = true;
+            run.c.random_events.offline_reward = true;
+            run.c.random_events.event_snail = true;
+            if pass {
+                run.click(28, 0, "event_snail")?;
+            }
+            let a = observe(
+                &mut run.engine,
+                &run.c,
+                &frame,
+                &run.corpus.cache,
+                run.origin + Duration::from_secs(1),
+            )?
+            .ok_or_else(|| problem(format!("no action on offline + {marker}, pass={pass}")))?;
+            if matches!(marker, "camera_preview" | "share_success") {
+                assert_eq!((a.kind, a.id), (ActionKind::ClickBackdrop, marker));
+                assert!(backdrops(&frame)[..2].contains(&a.bounds));
+            } else if pass {
+                assert_eq!((a.kind, a.id), (ActionKind::Click, "claim_reward"));
+                assert!(inside((192, 612, 330, 674), a.x, a.y + TOP));
+            } else {
+                assert_eq!(
+                    (a.kind, a.id),
+                    (ActionKind::ClickBackdrop, "offline_reward_marker")
+                );
+                assert!(backdrops(&frame).contains(&a.bounds));
+            }
+            run.idle(13, 2500)?;
         }
     }
     Ok(())

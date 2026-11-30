@@ -10,6 +10,8 @@ pub enum AppError {
     /// not the exponential window/capture outage backoff.
     #[error("输入未完成：{0}")]
     Input(String),
+    #[error("截图期间客户区尺寸或位置发生变化，请重新定位")]
+    CaptureGeometryChanged,
     #[error("界面错误：{0}")]
     Ui(String),
     #[error("工作线程已退出")]

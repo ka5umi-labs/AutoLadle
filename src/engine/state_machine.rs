@@ -1,15 +1,16 @@
 //! One observation, at most one bounded action. Timers are compared on ticks; no sleeps.
 use std::{
     collections::{HashMap, HashSet},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
 use rand::Rng;
 
-use super::anti_detect::{hold_time, sample_point};
+use super::anti_detect::sample_point;
 use crate::{
     config::{AppConfig, UpgradeMode},
-    error::Result,
+    error::{AppError, Result},
     vision::{FrameBuffer, roi::Rect},
 };
 
@@ -39,6 +40,8 @@ pub trait VisionDetector {
 pub enum ActionKind {
     Click,
     ClickBackdrop,
+    /// A single press, released by a fresh visual observation or a safety guard.
+    HoldUntilGone,
     /// Executor must recheck cancellation, hit testing and the target between taps.
     Burst(u8),
 }
@@ -64,13 +67,6 @@ const CLAIM_SETTLE: Duration = Duration::from_millis(1500);
 const FOLLOW_TTL: Duration = Duration::from_secs(10);
 const PANEL_TTL: Duration = Duration::from_secs(35);
 const CLOSE_INTERVAL: Duration = Duration::from_millis(1200);
-const RECOVERY: [&str; 5] = [
-    "share_success",
-    "camera_preview",
-    "store_marker",
-    "settings_marker",
-    "event_popup_marker",
-];
 const HUD: [&str; 12] = [
     "hot_air_balloon",
     "camera_mission",
@@ -86,11 +82,11 @@ const HUD: [&str; 12] = [
     "upgrade",
 ];
 const REWARDS: [(&str, &str); 5] = [
+    ("offline_reward_marker", "offline_reward"),
+    ("jar_reward_marker", "jar_fairy"),
     ("frog_reward_marker", "frog_prince"),
     ("butterfly_reward_marker", "butterfly"),
     ("snail_reward_marker", "event_snail"),
-    ("offline_reward_marker", "offline_reward"),
-    ("jar_reward_marker", "jar_fairy"),
 ];
 
 fn ad_entry(id: &str) -> bool {
@@ -296,8 +292,51 @@ fn shaded_backdrop(frame: &FrameBuffer, bounds: Rect, x: u32, y: u32) -> bool {
     true
 }
 
+/// Owned action and bounded state delta. Dropping a plan leaves input uncommitted;
+/// finish it or explicitly reset the context before planning another action.
+#[must_use = "finish the planned action with its input result"]
+#[derive(Debug)]
+pub struct PlannedAction {
+    serial: u64,
+    action: Action,
+    panel: Option<Panel>,
+    pending: Option<PendingFollowUp>,
+    cooldown: Option<&'static str>,
+    observed_at: Instant,
+}
+
+impl PlannedAction {
+    pub fn action(&self) -> Action {
+        self.action
+    }
+
+    fn commit(self, engine: &mut AutomationEngine, finished_at: Instant) -> Action {
+        let at = if self.action.kind == ActionKind::HoldUntilGone {
+            finished_at.max(self.observed_at)
+        } else {
+            self.observed_at
+        };
+        let previous_panel = engine.panel;
+        engine.pending = self.pending;
+        engine.panel = self.panel;
+        if let Some(p) = &mut engine.panel {
+            if self.action.kind == ActionKind::HoldUntilGone {
+                p.last = Some(at);
+            }
+            if p.closes == 3 && previous_panel.is_none_or(|old| old.id != p.id || old.closes < 3) {
+                tracing::warn!(panel = p.id, "已达关闭重试上限；同一弹窗持续可见时不再输入");
+            }
+        }
+        if let Some(id) = self.cooldown {
+            engine.history.insert(id, at);
+        }
+        self.action
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct AutomationEngine {
+    outstanding: Option<u64>,
     pending: Option<PendingFollowUp>,
     panel: Option<Panel>,
     history: HashMap<&'static str, Instant>,
@@ -312,6 +351,7 @@ impl AutomationEngine {
 
     /// Call on pause, window replacement or configuration reload. Keep HUD cooldowns.
     pub fn reset_context(&mut self) {
+        self.outstanding = None;
         self.pending = None;
         self.panel = None;
         self.last_notice = None;
@@ -350,6 +390,26 @@ impl AutomationEngine {
         now: Instant,
         chrome_known: bool,
     ) -> Result<Option<Action>> {
+        let Some(plan) = self.plan(config, frame, detector, now, chrome_known)? else {
+            return Ok(None);
+        };
+        let result = executor.execute(plan.action(), config);
+        self.finish(plan, result)
+    }
+
+    /// Observe one frame. No frame, config or detector borrow escapes this call.
+    /// At most one outbound action may be outstanding per engine.
+    pub fn plan(
+        &mut self,
+        config: &AppConfig,
+        frame: &FrameBuffer,
+        detector: &mut (impl VisionDetector + ?Sized),
+        now: Instant,
+        chrome_known: bool,
+    ) -> Result<Option<PlannedAction>> {
+        if self.outstanding.is_some() {
+            return Err(AppError::Input("前一动作尚未完成，不能重复规划".into()));
+        }
         let mut v = View {
             c: config,
             frame,
@@ -361,29 +421,60 @@ impl AutomationEngine {
             orphan_child: None,
             cooldown_on_success: None,
         };
-        // Snapshot only the single small episode, never clone the cooldown or warning maps.
+        // decide writes small candidate episode fields; cool-downs are never mutated here.
         let previous_panel = self.panel;
-        let decision = self.decide(&mut v)?;
+        let previous_pending = self.pending;
+        let decision = self.decide(&mut v);
+        let action = match decision {
+            Err(err) => {
+                self.panel = previous_panel;
+                self.pending = previous_pending;
+                return Err(err);
+            }
+            Ok(action) => action,
+        };
         self.last_notice = v.current_notice;
         self.last_orphan = v.orphan_child;
-        let Some(a) = decision else {
+        let Some(action) = action else {
             return Ok(None);
         };
-        if let Err(err) = executor.execute(a, config) {
-            self.panel = previous_panel;
-            self.pending = None; // Never follow up a partially delivered/cancelled input.
-            return Err(err);
+        // A fresh serial prevents a stale or foreign token from committing after reset.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.outstanding = Some(serial);
+        // A discovered overlay or expired follow-up invalidates the old scene even
+        // if sending input fails. Only a still-current follow-up may be retried.
+        let retry_pending = previous_pending.filter(|old| {
+            self.pending
+                .is_some_and(|next| next.entry == old.entry && next.started == old.started)
+        });
+        Ok(Some(PlannedAction {
+            serial,
+            action,
+            panel: std::mem::replace(&mut self.panel, previous_panel),
+            pending: std::mem::replace(&mut self.pending, retry_pending),
+            cooldown: v.cooldown_on_success,
+            observed_at: now,
+        }))
+    }
+
+    pub fn finish(&mut self, plan: PlannedAction, result: Result<()>) -> Result<Option<Action>> {
+        self.finish_at(plan, result, Instant::now())
+    }
+
+    /// A long hold's cooldown starts at release. Other actions retain their frame clock.
+    pub fn finish_at(
+        &mut self,
+        plan: PlannedAction,
+        result: Result<()>,
+        finished_at: Instant,
+    ) -> Result<Option<Action>> {
+        if self.outstanding != Some(plan.serial) {
+            return Err(AppError::Input("动作计划已失效或不属于当前引擎".into()));
         }
-        if let Some(p) = self.panel
-            && p.closes == 3
-            && previous_panel.is_none_or(|old| old.id != p.id || old.closes < 3)
-        {
-            tracing::warn!(panel = p.id, "已达关闭重试上限；同一弹窗持续可见时不再输入");
-        }
-        if let Some(id) = v.cooldown_on_success {
-            self.history.insert(id, now);
-        }
-        Ok(Some(a))
+        self.outstanding = None;
+        result?;
+        Ok(Some(plan.commit(self, finished_at)))
     }
     fn gate(&mut self, c: &AppConfig, id: &'static str, requires: bool) -> bool {
         if requires && !c.privileges.ad_free_pass {
@@ -430,20 +521,19 @@ impl AutomationEngine {
         }
         let mut rng = rand::rng();
         let (x, y) = sample_point(&mut rng, bounds, v.c.anti_detect.click_inner_margin_ratio)?;
-        let hold_ms = (matches!(id, "upgrade" | "recipe_upgrade_btn")
-            && v.c.upgrade.mode == UpgradeMode::LongPress)
-            .then(|| {
-                hold_time(
-                    &mut rng,
-                    v.c.upgrade.long_press_min_ms,
-                    v.c.upgrade.long_press_max_ms,
-                )
-            });
+        let kind = if kind == ActionKind::Click
+            && matches!(id, "upgrade" | "recipe_upgrade_btn")
+            && v.c.upgrade.mode == UpgradeMode::LongPress
+        {
+            ActionKind::HoldUntilGone
+        } else {
+            kind
+        };
         Some(Action {
             id,
             x,
             y,
-            hold_ms,
+            hold_ms: None,
             kind,
             bounds,
         })
@@ -460,7 +550,8 @@ impl AutomationEngine {
         // a claim. Repeated dismissals still have their normal close cooldown.
         // A newly revoked reward permission also bypasses the previous claim's delay.
         let immediate_close = p.closes == 0
-            && (panel == "mail_marker" || REWARDS.iter().any(|&(marker, _)| marker == panel));
+            && (matches!(panel, "mail_marker" | "recipe_marker")
+                || REWARDS.iter().any(|&(marker, _)| marker == panel));
         if p.closes >= 3 || (!immediate_close && !p.settled(v.now, CLOSE_INTERVAL)) {
             return None;
         }
@@ -553,21 +644,22 @@ impl AutomationEngine {
             };
             return Ok(self.dismiss(v, "ad_marker", Some(("ad_close", close))));
         }
-        for marker in RECOVERY {
+        for marker in ["share_success", "camera_preview"] {
             if v.visible(marker)? {
                 self.pending = None;
-                if matches!(marker, "camera_preview" | "share_success")
-                    || v.c.features.auto_popup_recovery
-                {
-                    return Ok(self.dismiss(v, marker, None));
-                }
-                return Ok(None);
+                return Ok(self.dismiss(v, marker, None));
             }
         }
-        let claim = v.hit("claim_reward")?;
+        // The explicit offline / jar order supersedes ordinary reward owners.
+        // Multiple *ordinary* owners remain ambiguous and cannot authorize input.
         let mut owner = None;
         for (marker, entry) in REWARDS {
             if v.visible(marker)? {
+                if matches!(entry, "offline_reward" | "jar_fairy") {
+                    self.pending = None;
+                    owner = Some((marker, entry));
+                    break;
+                }
                 if owner.is_some() {
                     if self.warned.insert("ambiguous_reward") {
                         tracing::warn!(marker, "多个奖励上下文同时命中，停止本帧输入");
@@ -578,37 +670,62 @@ impl AutomationEngine {
                 owner = Some((marker, entry));
             }
         }
-        v.observe_reward(owner.map(|(marker, _)| marker), claim.is_some());
-        match (owner, claim) {
-            // client12: the jar offer floats on the HUD. A backdrop tap is NOT safe here.
-            (Some((_, "jar_fairy")), claim) => {
-                self.pending = None;
-                if let Some(hit) = claim
-                    && enabled(v.c, "jar_fairy")
-                    && self.gate(v.c, "jar_fairy", true)
-                    && self.ready(v, "jar_fairy")
-                {
-                    v.cooldown_on_success = Some("jar_fairy");
-                    return Ok(Self::action(v, "claim_reward", hit.rect, ActionKind::Click));
+        let claim = v.hit("claim_reward")?;
+        if let Some((marker, "offline_reward")) = owner {
+            v.observe_reward(Some(marker), claim.is_some());
+            return Ok(self.reward(v, marker, "offline_reward", claim));
+        }
+        if let Some((marker, "jar_fairy")) = owner {
+            self.pending = None;
+            let button = match claim {
+                Some(hit) => Some(("claim_reward", hit)),
+                None => v
+                    .hit("jar_claim_reward")?
+                    .map(|hit| ("jar_claim_reward", hit)),
+            };
+            v.observe_reward(Some(marker), button.is_some());
+            if let Some((id, hit)) = button
+                && enabled(v.c, "jar_fairy")
+                && self.gate(v.c, "jar_fairy", true)
+                && self.ready(v, "jar_fairy")
+            {
+                v.cooldown_on_success = Some("jar_fairy");
+                return Ok(Self::action(v, id, hit.rect, ActionKind::Click));
+            }
+            // The jar is a HUD offer. Its disabled/cooling-down path can still
+            // collect a balloon, but a second reward modal is not a clear HUD.
+            for (other, _) in &REWARDS[2..] {
+                if v.visible(other)? {
+                    return Ok(None);
                 }
             }
-            (Some((marker, entry)), claim) => return Ok(self.reward(v, marker, entry, claim)),
-            (None, Some(hit)) => {
+        }
+        for marker in ["store_marker", "settings_marker", "event_popup_marker"] {
+            if v.visible(marker)? {
+                self.pending = None;
+                return Ok(if v.c.features.auto_popup_recovery {
+                    self.dismiss(v, marker, None)
+                } else {
+                    None
+                });
+            }
+        }
+        if owner.is_none_or(|(_, entry)| entry != "jar_fairy") {
+            v.observe_reward(owner.map(|(marker, _)| marker), claim.is_some());
+            if let Some((marker, entry)) = owner {
+                return Ok(self.reward(v, marker, entry, claim));
+            }
+            if let Some(hit) = claim {
                 if v.visible("jar_fairy")? {
                     self.pending = None;
-                }
-                // HUD without independently confirmed jar reward text.
-                else if let Some(p) = self.pending.filter(|p| p.entry == "double_reward") {
+                } else if let Some(p) = self.pending.filter(|p| p.entry == "double_reward") {
                     // Optional legacy event has no dedicated reward page marker.
                     return Ok(self.reward(v, "claim_reward", p.entry, Some(hit)));
                 } else {
-                    // Cannot distinguish a missing modal marker from an unrecognized HUD offer.
-                    // Neither the green button nor a blind backdrop tap is safe.
                     self.pending = None;
                     return Ok(None);
                 }
             }
-            (None, None) => {}
         }
         for marker in [
             "achievement_marker",
@@ -823,6 +940,20 @@ impl AutomationEngine {
             }
             return Ok(self.dismiss(v, marker, None));
         }
+        if marker == "recipe_marker" && v.c.upgrade.mode == UpgradeMode::LongPress {
+            if enabled(v.c, "recipe_book")
+                && p.closes == 0
+                && let Some(hit) = v.hit("recipe_upgrade_btn")?
+            {
+                if !p.settled(v.now, cooldown(v.c, "upgrade").max(PANEL_SETTLE)) {
+                    return Ok(None);
+                }
+                if !p.exhausted(v.now) {
+                    return Ok(self.panel_click(v, marker, "recipe_upgrade_btn", hit));
+                }
+            }
+            return Ok(self.dismiss(v, marker, None));
+        }
         if !p.settled(v.now, PANEL_SETTLE) {
             return Ok(None);
         }
@@ -1009,6 +1140,219 @@ mod tests {
         assert_eq!(r.tick(10000, &["daily_mission"])?, None);
         Ok(())
     }
+    impl Rig {
+        fn plan(&mut self, ms: u64, visible: &[&'static str]) -> Result<PlannedAction> {
+            self.engine
+                .plan(
+                    &self.c,
+                    &self.frame,
+                    &mut Screen {
+                        visible,
+                        gated: None,
+                        broken: None,
+                    },
+                    self.start + Duration::from_millis(ms),
+                    true,
+                )?
+                .ok_or_else(|| AppError::Input(format!("expected a plan for {visible:?}")))
+        }
+    }
+
+    #[test]
+    fn both_upgrades_use_adaptive_hold_or_one_click_and_release_time() -> Result<()> {
+        for (visible, target) in [
+            (&["upgrade"][..], "upgrade"),
+            (
+                &["recipe_marker", "recipe_upgrade_btn"][..],
+                "recipe_upgrade_btn",
+            ),
+        ] {
+            for mode in [UpgradeMode::LongPress, UpgradeMode::Click] {
+                let mut r = Rig::default();
+                r.c.upgrade.mode = mode;
+                let plan = r.plan(0, visible)?;
+                let a = plan.action();
+                let adaptive = mode == UpgradeMode::LongPress;
+                assert_eq!(
+                    (a.id, a.kind, a.hold_ms),
+                    (
+                        target,
+                        if adaptive {
+                            ActionKind::HoldUntilGone
+                        } else {
+                            ActionKind::Click
+                        },
+                        None
+                    )
+                );
+                let released = r.start + Duration::from_secs(45);
+                assert_eq!(r.engine.finish_at(plan, Ok(()), released)?, Some(a));
+                if adaptive {
+                    assert_eq!(r.tick(45001, visible)?, None);
+                    if target == "recipe_upgrade_btn" {
+                        backdrop(r.action(45002, &["recipe_marker"])?);
+                    } else {
+                        assert_eq!(r.engine.history.get(target), Some(&released));
+                        assert_eq!(
+                            r.action(45000 + r.c.upgrade.cooldown_ms, visible)?.id,
+                            target
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn plan_stages_only_one_delta_and_rejected_input_keeps_committed_state() -> Result<()> {
+        let mut r = Rig::default();
+        assert_eq!(
+            r.action(0, &["task_marker", "task_claim"])?.id,
+            "task_claim"
+        );
+        let before = r.engine.panel;
+        let tab = ["task_marker", "achievement_tab"];
+        let plan = r.plan(2000, &tab)?;
+        assert_eq!(plan.action().id, "achievement_tab");
+        assert_eq!(r.engine.panel, before);
+        assert!(r.plan(2000, &tab).is_err());
+        assert!(
+            r.engine
+                .finish(plan, Err(AppError::Input("cancelled".into())))
+                .is_err()
+        );
+        assert_eq!(r.engine.panel, before);
+        let hud = r.plan(2001, &["camera_mission"])?;
+        assert!(
+            r.engine
+                .finish(hud, Err(AppError::Input("cancelled".into())))
+                .is_err()
+        );
+        assert!(r.engine.history.is_empty());
+        assert!(r.engine.pending.is_none());
+        assert_eq!(r.engine.panel, before);
+        let plan = r.plan(2002, &tab)?;
+        assert_eq!(
+            r.engine.finish(plan, Ok(()))?.map(|a| a.id),
+            Some("achievement_tab")
+        );
+        assert!(r.engine.panel.is_some_and(|p| p.actions == 2 && p.switched));
+        let stale = r.plan(3000, &["camera_mission"])?;
+        r.engine.reset_context();
+        let next = r.plan(3000, &["upgrade"])?;
+        assert!(r.engine.finish(stale, Ok(())).is_err());
+        assert_eq!(
+            r.engine.finish(next, Ok(()))?.map(|a| a.id),
+            Some("upgrade")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn priority_rewards_take_over_pending_and_outrank_recovery_work_and_hud() -> Result<()> {
+        for (marker, button) in [
+            ("offline_reward_marker", "claim_reward"),
+            ("jar_reward_marker", "claim_reward"),
+            ("jar_reward_marker", "jar_claim_reward"),
+        ] {
+            let mut r = Rig::default();
+            r.grant();
+            assert_eq!(r.action(0, &["butterfly"])?.id, "butterfly");
+            let scene = [
+                marker,
+                button,
+                "store_marker",
+                "settings_marker",
+                "event_popup_marker",
+                "task_marker",
+                "task_claim",
+                "recipe_marker",
+                "recipe_upgrade_btn",
+                "upgrade",
+            ];
+            r.rejected(900, &scene, button);
+            assert!(
+                r.engine.pending.is_none(),
+                "rejected reward must not revive an entity tap"
+            );
+            assert_eq!(r.action(900, &scene)?.id, button);
+            assert!(r.engine.pending.is_none());
+            r.c.privileges.ad_free_pass = false;
+            r.engine.reset_context();
+            if marker == "offline_reward_marker" {
+                backdrop(r.action(1000, &scene)?);
+            } else {
+                assert_eq!(
+                    r.action(1000, &[marker, button, "hot_air_balloon"])?.id,
+                    "hot_air_balloon"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn priority_does_not_bypass_exclusive_surfaces_or_authorize_another_owner() -> Result<()> {
+        for marker in ["offline_reward_marker", "jar_reward_marker"] {
+            for (barrier, action) in [
+                ("cat_play_marker", None),
+                ("cat_feed_marker", None),
+                ("ad_marker", None),
+                ("share_success", Some("share_success")),
+                ("camera_preview", Some("camera_preview")),
+            ] {
+                let mut r = Rig::default();
+                r.grant();
+                let out = r.tick(0, &[barrier, marker, "claim_reward", "upgrade"])?;
+                assert_eq!(out.map(|a| a.id), action, "{barrier} / {marker}");
+                if let Some(a) = out {
+                    backdrop(a);
+                }
+            }
+        }
+        for high in ["offline_reward_marker", "jar_reward_marker"] {
+            for low in [
+                "frog_reward_marker",
+                "butterfly_reward_marker",
+                "snail_reward_marker",
+            ] {
+                let mut r = Rig::default();
+                r.grant();
+                let both = [high, low, "claim_reward", "upgrade"];
+                let a = r.action(0, &both)?;
+                assert_eq!((a.kind, a.id), (ActionKind::Click, "claim_reward"));
+                // Disable the lower owner to prove that the selected authorization
+                // belongs to the high-priority event, not to the incidental marker.
+                r.c.random_events.frog_prince = false;
+                r.c.random_events.butterfly = false;
+                r.c.random_events.event_snail = false;
+                assert_eq!(r.action(12_000, &both)?.id, "claim_reward");
+            }
+        }
+        let mut gated = Rig::default();
+        gated.c.features.auto_upgrade = true;
+        assert_eq!(
+            gated.tick(
+                0,
+                &[
+                    "jar_reward_marker",
+                    "frog_reward_marker",
+                    "claim_reward",
+                    "upgrade"
+                ]
+            )?,
+            None
+        );
+        let mut r = Rig::default();
+        r.grant();
+        assert_eq!(
+            r.tick(0, &["offline_reward_marker", "jar_claim_reward"])?,
+            None
+        );
+        Ok(())
+    }
+
     #[test]
     fn mail_closes_when_empty_recipe_until_gray() -> Result<()> {
         let mut r = Rig::default();
@@ -1021,7 +1365,8 @@ mod tests {
         assert_eq!(r.action(3600, &["recipe_book"])?.id, "recipe_book");
         let up = r.action(4800, &["recipe_marker", "recipe_upgrade_btn"])?;
         assert_eq!(up.id, "recipe_upgrade_btn");
-        assert!(up.hold_ms.is_some());
+        assert_eq!(up.kind, ActionKind::HoldUntilGone);
+        assert_eq!(up.hold_ms, None);
         r.c.upgrade.mode = UpgradeMode::Click;
         assert!(
             r.action(6000, &["recipe_marker", "recipe_upgrade_btn"])?

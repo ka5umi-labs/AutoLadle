@@ -44,41 +44,43 @@ pub(super) fn features(ui: &mut Ui, cfg: &mut AppConfig) -> bool {
             }
         });
     });
-    card(ui, "设施升级", |ui| {
+    card(ui, "设施与食谱升级", |ui| {
         let up = &mut cfg.upgrade;
-        ui.add_enabled_ui(cfg.features.auto_upgrade, |ui| {
+        ui.add_enabled_ui(cfg.features.auto_upgrade || cfg.features.auto_recipe_upgrade, |ui| {
             ui.horizontal(|ui| {
                 ui.label("操作方式");
                 if ui
                     .selectable_label(matches!(up.mode, UpgradeMode::Click), "单击")
+                    .on_hover_text("每次升级短按一次，按住 45–85 ms。")
                     .clicked()
                 {
                     up.mode = UpgradeMode::Click;
                     changed = true;
                 }
                 if ui
-                    .selectable_label(matches!(up.mode, UpgradeMode::LongPress), "长按")
+                    .selectable_label(matches!(up.mode, UpgradeMode::LongPress), "持续长按")
                     .clicked()
                 {
                     up.mode = UpgradeMode::LongPress;
                     changed = true;
                 }
             });
-            ui.add_enabled_ui(matches!(up.mode, UpgradeMode::LongPress), |ui| {
-                for (label, value) in [
-                    ("最短按住", &mut up.long_press_min_ms),
-                    ("最长按住", &mut up.long_press_max_ms),
-                ] {
-                    changed |= ui
-                        .add(
-                            egui::Slider::new(value, 1..=10_000)
-                                .clamping(egui::SliderClamping::Never)
-                                .text(label)
-                                .suffix(" ms"),
-                        )
-                        .changed();
+            if matches!(up.mode, UpgradeMode::LongPress) {
+                ui.label("一次按住，直到按钮变灰或消失后松开。单次最长 45 秒。");
+                ui.weak("暂停、退出、窗口失焦或移开鼠标会中断长按。设施升级也会为可领取的离线收益和罐子精灵让位。");
+                let mut first_probe_ms = up.long_press_min_ms.clamp(250, 2000);
+                if ui.add(egui::Slider::new(&mut first_probe_ms, 250..=2000)
+                    .text("首次检查按钮")
+                    .suffix(" ms"))
+                    .on_hover_text("从按下开始计时。首次检查后约每 200 ms 检查一次，连续两次未找到可升级按钮就松开。输入保护从按下时即生效。")
+                    .changed()
+                {
+                    up.long_press_min_ms = first_probe_ms;
+                    // Keep the min/max pair valid for existing config validators.
+                    up.long_press_max_ms = up.long_press_max_ms.max(first_probe_ms);
+                    changed = true;
                 }
-            });
+            }
             changed |= number(ui, "升级冷却", &mut up.cooldown_ms, " ms");
         });
     });
@@ -97,6 +99,7 @@ pub(super) fn features(ui: &mut Ui, cfg: &mut AppConfig) -> bool {
     });
     card(ui, "随机事件", |ui| {
         let r = &mut cfg.random_events;
+        ui.weak("开启免广、随机事件及对应开关后，优先领取离线收益和罐子精灵，再处理其他奖励、面板或主页操作。");
         ui.add_enabled_ui(cfg.features.auto_random_events, |ui| {
             ui.horizontal_wrapped(|ui| {
                 changed |= ui.checkbox(&mut r.hot_air_balloon, "热气球").changed();
