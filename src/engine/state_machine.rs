@@ -84,7 +84,14 @@ const JAR_ENTRY: &str = "jar_fairy_entry";
 const JAR_ENTRY_WAIT: Duration = Duration::from_millis(2500);
 const TASK_REOPEN: Duration = Duration::from_secs(10);
 const EMPTY_TASK_REOPEN: Duration = Duration::from_secs(60);
-const HUD: [&str; 16] = [
+const TRAVEL_ENTRY: &str = "travel_entry";
+const TRAVEL_BACKOFF: Duration = Duration::from_secs(300);
+pub(super) const TRAVEL_PAGES: [&str; 3] = [
+    "travel_reward_popup",
+    "travel_select_marker",
+    "travel_list_marker",
+];
+const HUD: [&str; 17] = [
     OFFLINE_ENTRY,
     JAR_ENTRY,
     "hot_air_balloon",
@@ -96,6 +103,7 @@ const HUD: [&str; 16] = [
     "recipe_bubble",
     "cat_gift_entry",
     "cat_play_entry",
+    TRAVEL_ENTRY,
     "daily_mission",
     "mail_banner",
     "recipe_book",
@@ -138,6 +146,7 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
         "cat_play_entry" => f.auto_random_events && e.cat_play,
         "camera_mission" => f.auto_random_events && e.camera_mission,
         "recipe_bubble" => f.auto_random_events && e.recipe_bubble,
+        TRAVEL_ENTRY => f.auto_daily_tasks && c.tasks.travel_agency,
         "daily_mission" => f.auto_daily_tasks && (c.tasks.daily_mission || c.tasks.achievement),
         "mail_banner" => f.auto_daily_tasks && c.tasks.mail_or_gift,
         "recipe_book" => f.auto_recipe_upgrade,
@@ -161,7 +170,8 @@ fn needs_follow(id: &str) -> bool {
     ad_entry(id)
         || matches!(
             id,
-            "cat_gift_entry"
+            TRAVEL_ENTRY
+                | "cat_gift_entry"
                 | "cat_play_entry"
                 | "camera_mission"
                 | "daily_mission"
@@ -203,6 +213,7 @@ struct Panel {
     last: Option<Instant>,
     actions: u8,
     closes: u8,
+    quick_attempts: u8,
     switched: bool,
     warned_backdrop: bool,
 }
@@ -382,6 +393,17 @@ impl PlannedAction {
             if p.closes == 3 && previous_panel.is_none_or(|old| old.id != p.id || old.closes < 3) {
                 tracing::warn!(panel = p.id, "已达关闭重试上限；同一弹窗持续可见时不再输入");
             }
+        }
+        if self.action.kind == ActionKind::ClickBackdrop
+            && matches!(
+                self.action.id,
+                "travel_select_marker" | "travel_list_marker"
+            )
+        {
+            engine.sidebar_reopen_at.insert(
+                TRAVEL_ENTRY,
+                finished_at.max(self.observed_at) + TRAVEL_BACKOFF,
+            );
         }
         if self.action.id == "task_claim" {
             engine.task_claimed = true;
@@ -583,6 +605,7 @@ impl AutomationEngine {
             last: None,
             actions: 0,
             closes: 0,
+            quick_attempts: 0,
             switched: false,
             warned_backdrop: false,
         })
@@ -714,6 +737,15 @@ impl AutomationEngine {
                 if scene_entity(p.entry).is_some() {
                     v.sidebar_failure = Some((p.entry, deadline + SIDEBAR_BACKOFF));
                 }
+            }
+        }
+        for marker in TRAVEL_PAGES {
+            if let Some(hit) = v.hit(marker)? {
+                self.pending = None;
+                if !enabled(v.c, TRAVEL_ENTRY) {
+                    return Ok(None);
+                }
+                return self.travel(v, marker, hit);
             }
         }
         // These are interactive pages, not translucent HUD overlays. Never aim at a
@@ -948,6 +980,9 @@ impl AutomationEngine {
         // children only on the fall-through path, never twice on a recognized panel.
         // A lingering button is evidence *against* a HUD tap, not permission to claim.
         for (child, owners) in [
+            ("travel_claim_btn", "travel_list_marker"),
+            ("travel_depart_btn", "travel_list_marker"),
+            ("travel_quick_select", "travel_select_marker"),
             ("cat_gift_claim_all", "cat_gift_claim_marker"),
             ("recipe_upgrade_btn", "recipe_marker"),
             ("task_claim", "task_marker / achievement_marker"),
@@ -1041,6 +1076,61 @@ impl AutomationEngine {
             }
         }
         Ok(None)
+    }
+
+    fn travel<D: VisionDetector + ?Sized>(
+        &mut self,
+        v: &mut View<'_, D>,
+        marker: &'static str,
+        hit: Detection,
+    ) -> Result<Option<Action>> {
+        let p = *self.open_panel(marker, v.now);
+        if marker == "travel_reward_popup" {
+            if v.now.saturating_duration_since(p.started) < Duration::from_millis(500) {
+                return Ok(None);
+            }
+            return Ok(self.panel_click(v, marker, marker, hit));
+        }
+        if !p.settled(v.now, PANEL_SETTLE) {
+            return Ok(None);
+        }
+        if p.closes > 0 || p.exhausted(v.now) {
+            return Ok(self.dismiss(v, marker, None));
+        }
+        if marker == "travel_select_marker" {
+            let selected = v.visible("travel_selected_cancel")?;
+            if !selected && p.quick_attempts >= 2 {
+                return Ok(self.dismiss(v, marker, None));
+            }
+            let button = if selected {
+                "travel_confirm_btn"
+            } else {
+                "travel_quick_select"
+            };
+            if let Some(hit) = v.hit(button)? {
+                let action = self.panel_click(v, marker, button, hit);
+                if action.is_some() {
+                    self.open_panel(marker, v.now).quick_attempts =
+                        if selected { 0 } else { p.quick_attempts + 1 };
+                }
+                return Ok(action);
+            }
+            return Ok(None);
+        }
+        // The return to the list and the HUD share one expiry, including when
+        // the backdrop takes a few frames to close or the user returns manually.
+        let travel_exhausted = self
+            .sidebar_reopen_at
+            .get(TRAVEL_ENTRY)
+            .is_some_and(|at| v.now < *at);
+        if !travel_exhausted {
+            for button in ["travel_claim_btn", "travel_depart_btn"] {
+                if let Some(hit) = v.hit(button)? {
+                    return Ok(self.panel_click(v, marker, button, hit));
+                }
+            }
+        }
+        Ok(self.dismiss(v, marker, None))
     }
 
     fn hud_action<D: VisionDetector + ?Sized>(
@@ -1375,6 +1465,27 @@ mod tests {
         assert!((15..37).contains(&a.x) && (37..56).contains(&a.y));
         assert!(a.hold_ms.is_none());
         assert_ne!(a.bounds, HIT);
+    }
+
+    #[test]
+    fn travel_layers_preempt_rows_and_empty_lists_close_for_five_minutes() -> Result<()> {
+        let mut r = Rig::default();
+        let layers = [
+            "travel_reward_popup",
+            "travel_select_marker",
+            "travel_list_marker",
+            "travel_claim_btn",
+            "travel_depart_btn",
+            "travel_quick_select",
+        ];
+        assert_eq!(r.tick(0, &layers)?, None);
+        assert_eq!(r.action(500, &layers)?.id, "travel_reward_popup");
+        assert_eq!(r.action(1000, &layers[1..])?.id, "travel_quick_select");
+        assert_eq!(r.action(2000, &layers[2..])?.id, "travel_claim_btn");
+        backdrop(r.action(4000, &["travel_list_marker"])?);
+        assert_eq!(r.tick(303999, &[TRAVEL_ENTRY])?, None);
+        assert_eq!(r.action(304000, &[TRAVEL_ENTRY])?.id, TRAVEL_ENTRY);
+        Ok(())
     }
 
     #[test]

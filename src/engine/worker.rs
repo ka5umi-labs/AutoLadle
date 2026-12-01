@@ -209,12 +209,12 @@ fn hud_interrupt(
             return Ok(Some("底部福罐入口抢占"));
         }
     }
-    for id in [
+    for id in super::state_machine::TRAVEL_PAGES.into_iter().chain([
         "cat_gift_select_marker",
         "cat_gift_claim_marker",
         "cat_gift_done_marker",
         "invite_popup_marker",
-    ] {
+    ]) {
         if visible(id)? {
             return Ok(Some(id));
         }
@@ -809,7 +809,10 @@ impl Worker {
             "cat_gift_claim_marker",
             "cat_gift_done_marker",
             "invite_popup_marker",
-        ] {
+        ]
+        .into_iter()
+        .chain(super::state_machine::TRAVEL_PAGES)
+        {
             if !cache.is_ready(id) {
                 return Err(AppError::Config(format!("{id} 不可用，不执行自动输入")));
             }
@@ -1242,7 +1245,10 @@ mod tests {
             "cat_gift_select_marker",
             "cat_gift_claim_marker",
             "cat_gift_done_marker",
-        ] {
+        ]
+        .into_iter()
+        .chain(super::super::state_machine::TRAVEL_PAGES)
+        {
             assert!(
                 p.observe(
                     &c,

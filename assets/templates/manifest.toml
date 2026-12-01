@@ -20,7 +20,7 @@ threshold = 0.825
 requires_ad_free = false
 roi = { anchor = "BottomCenter", x = 0.0000000000, y = 0.0000000000, width = 0.9846743295, height = 0.0247311828 }
 min_saturation = 0.46
-variants = ["collect_dishes_521.png"]
+variants = ["collect_dishes_521.png", "collect_dishes_coin_541.png"]
 # 价格金币仅判定队列非空；所有料理的实际点击区固定在左下第 1 槽。
 
 # client28.png: raw client (x,y,w,h) = 469,179,24,20
@@ -45,6 +45,7 @@ red_dot = { x = 28, y = -6, radius = 3 }
 [[templates]]
 id = "recipe_book"
 file = "recipe_book.png"
+variants = ["recipe_book_ribbon.png"]
 threshold = 0.87
 requires_ad_free = false
 roi = { anchor = "BottomRight", x = 0.1455938697, y = 0.0978494624, width = 0.1379310345, height = 0.0827956989 }
@@ -81,6 +82,7 @@ min_saturation = 0.33
 [[templates]]
 id = "event_snail"
 file = "event_snail.png"
+variants = ["event_snail_muffin.png"]
 threshold = 0.89
 requires_ad_free = true
 roi = { anchor = "TopLeft", x = 0.0191570881, y = 0.2935483871, width = 0.1226053640, height = 0.1634408602 }
@@ -266,11 +268,12 @@ file = "offline_reward_marker.png"
 threshold = 0.88
 roi = { anchor = "Center", x = 0.00191571, y = -0.15000000, width = 0.36398467, height = 0.08924731 }
 
-# 南瓜幽灵蜗牛标题。
+# 保留南瓜幽灵蜗牛标题；两种字号的公共副标题均不含季节名称。
 # client29.png; canvas crop x=205, y=400, w=112, h=25
 [[templates]]
 id = "snail_reward_marker"
 file = "snail_reward_marker.png"
+variants = ["snail_reward_marker_subtitle.png", "snail_reward_marker_subtitle_522.png"]
 threshold = 0.82
 roi = { anchor = "Center", x = -0.00095785, y = -0.05913978, width = 0.32758621, height = 0.08172043 }
 
@@ -329,10 +332,11 @@ roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.
 [[templates]]
 id = "snail_entity"
 file = "snail_entity.png"
-variants = ["snail_entity_body.png"]
+variants = ["snail_entity_body.png", "snail_entity_muffin_body.png"]
 threshold = 0.90
 requires_ad_free = true
-click_bottom_box = { width = 18, height = 10 }
+click_bottom_box = { width = 12, height = 5 }
+click_offset_y = -2
 roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.66 }
 
 # client28.png: raw client (x,y,w,h) = 244,430,15,11; canvas y = 375.
@@ -475,3 +479,77 @@ file = "cat_play_drag.png"
 source_scale = 1.027
 threshold = 0.86
 roi = { anchor = "FullNormalized", x = 0.28, y = 0.62, width = 0.44, height = 0.11 }
+
+# 76 张 × 5 档实测：带 / 不带红点均为 0 误报、0 漏识。26 张阳性均有红点，
+# 保留徽点以跳过无提示入口；client4 的宝石遮住上半环，第二裁片取下半环。
+[[templates]]
+id = "travel_entry"
+file = "travel_entry.png"
+variants = ["travel_entry_lower.png"]
+source_scale = 1.02688172
+threshold = 0.83
+roi = { anchor = "TopLeft", x = 0.01851852, y = 0.23664921, width = 0.12407407, height = 0.08586387 }
+red_dot = { x = 28, y = -12, radius = 3 }
+
+[[templates]]
+id = "travel_list_marker"
+file = "travel_list_marker.png"
+source_scale = 1.02688172
+threshold = 0.88
+roi = { anchor = "TopLeft", x = 0.67592593, y = 0.24188482, width = 0.19259259, height = 0.10261780 }
+
+# 两个动作只搜索任务行；不包含底部广告额度与刷新按钮。
+[[templates]]
+id = "travel_claim_btn"
+file = "travel_claim_btn.png"
+source_scale = 1.02688172
+threshold = 0.88
+roi = { anchor = "TopLeft", x = 0.64814815, y = 0.39790576, width = 0.19444444, height = 0.36020942 }
+color_filter = "free_teal"
+
+[[templates]]
+id = "travel_depart_btn"
+file = "travel_depart_btn.png"
+source_scale = 1.02688172
+threshold = 0.84
+roi = { anchor = "TopLeft", x = 0.64814815, y = 0.39790576, width = 0.19444444, height = 0.36020942 }
+color_filter = "free_teal"
+
+[[templates]]
+id = "travel_reward_popup"
+file = "travel_reward_popup.png"
+source_scale = 1.02688172
+threshold = 0.88
+roi = { anchor = "TopLeft", x = 0.39814815, y = 0.44607330, width = 0.20740741, height = 0.03979058 }
+click_bottom_box = { width = 22, height = 10 }
+click_offset_y = 27
+
+[[templates]]
+id = "travel_select_marker"
+file = "travel_select_marker.png"
+source_scale = 1.02688172
+threshold = 0.88
+roi = { anchor = "TopLeft", x = 0.38148148, y = 0.66492147, width = 0.23888889, height = 0.04607330 }
+
+[[templates]]
+id = "travel_quick_select"
+file = "travel_quick_select.png"
+source_scale = 1.02688172
+threshold = 0.88
+roi = { anchor = "TopLeft", x = 0.53703704, y = 0.81361257, width = 0.20000000, height = 0.05235602 }
+color_filter = "free_teal"
+
+[[templates]]
+id = "travel_confirm_btn"
+file = "travel_confirm_btn.png"
+source_scale = 1.02688172
+threshold = 0.88
+roi = { anchor = "TopLeft", x = 0.27222222, y = 0.81361257, width = 0.19814815, height = 0.05235602 }
+color_filter = "free_teal"
+
+[[templates]]
+id = "travel_selected_cancel"
+file = "travel_selected_cancel.png"
+source_scale = 1.02688172
+threshold = 0.82
+roi = { anchor = "TopLeft", x = 0.70370370, y = 0.32041885, width = 0.15740741, height = 0.05968586 }

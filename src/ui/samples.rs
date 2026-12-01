@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     Command, Console, editor,
-    style::{card, heading},
+    style::{accent, accent_surface, card, heading, pill, warn_surface},
 };
 use crate::error::{AppError, Result};
 use eframe::egui::{self, ColorImage, Context, RichText, TextureHandle, TextureOptions, Ui};
@@ -174,10 +174,32 @@ impl Console {
             if self.templates.is_empty() {
                 ui.weak("尚无清单数据。请检查路径后重新加载，错误会显示在日志中。");
             } else {
-                ui.weak(format!(
-                    "{} 项  /  模板名 · 加载状态 · 锚点 · 匹配阈值 · 免广要求",
-                    self.templates.len()
-                ));
+                let missing = self
+                    .templates
+                    .iter()
+                    .filter(|entry| entry.contains("缺失"))
+                    .count();
+                let total = self.templates.len();
+                let ready = total.saturating_sub(missing);
+                ui.horizontal_wrapped(|ui| {
+                    if missing == 0 {
+                        pill(
+                            ui,
+                            &format!("全部就绪 {ready} / {total}"),
+                            accent_surface(ui),
+                            accent(ui),
+                        );
+                    } else {
+                        pill(
+                            ui,
+                            &format!("就绪 {ready} / {total} · 缺失 {missing}"),
+                            warn_surface(ui),
+                            ui.visuals().warn_fg_color,
+                        );
+                    }
+                    ui.weak("模板名 · 加载状态 · 锚点 · 匹配阈值 · 免广要求");
+                });
+                ui.add_space(4.0);
                 for entry in &self.templates {
                     let color = if entry.contains("缺失") {
                         ui.visuals().warn_fg_color

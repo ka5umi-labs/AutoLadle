@@ -27,6 +27,7 @@ cooldown_ms = 1600
 daily_mission = true
 achievement = true
 mail_or_gift = true
+travel_agency = true
 
 [random_events]
 hot_air_balloon = true

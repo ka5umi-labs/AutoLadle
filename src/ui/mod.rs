@@ -4,21 +4,29 @@ mod editor;
 mod samples;
 mod style;
 
-use std::{collections::VecDeque, path::PathBuf, sync::mpsc::TryRecvError, time::Instant};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::mpsc::TryRecvError,
+    time::Instant,
+};
 
 use crate::{
-    config::AppConfig,
+    config::{AppConfig, UpgradeMode},
     engine::worker::{Command, Event, Runtime},
     error::{AppError, Result},
 };
-use eframe::egui::{self, Context, RichText, Ui, ViewportCommand};
-use style::{card, heading};
+use eframe::egui::{self, Context, Frame, Margin, RichText, Ui, ViewportCommand};
+use style::{
+    accent, accent_surface, card, heading, muted_surface, pill, primary_button, subtle_stroke,
+    surface_tile, warn_surface,
+};
 
 /// Launch the native OpenGL UI. The worker always starts paused.
 pub fn launch(config: AppConfig, path: PathBuf) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([990.0, 760.0])
+            .with_inner_size([1020.0, 780.0])
             .with_min_inner_size([560.0, 440.0]),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
@@ -48,7 +56,10 @@ struct Line {
 const LOG_LIMIT: usize = 200;
 struct Console {
     draft: AppConfig,
+    active: AppConfig,
     path: PathBuf,
+    display_path: String,
+    config_on_disk: bool,
     runtime: Runtime,
     page: Page,
     dirty: bool,
@@ -66,15 +77,27 @@ struct Console {
     samples: samples::Samples,
 }
 
+fn resolve_display_path(path: &Path) -> String {
+    match std::path::absolute(path) {
+        Ok(abs) => abs.display().to_string(),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 impl Console {
     fn new(ctx: &Context, config: AppConfig, path: PathBuf) -> Result<Self> {
         style::install_fonts(ctx);
         style::theme(ctx, false);
         let notifier = ctx.clone();
         let runtime = Runtime::start(config.clone(), move || notifier.request_repaint())?;
+        let display_path = resolve_display_path(&path);
+        let config_on_disk = path.is_file();
         let mut app = Self {
-            draft: config,
+            draft: config.clone(),
+            active: config,
             path,
+            display_path,
+            config_on_disk,
             runtime,
             page: Page::Dashboard,
             dirty: false,
@@ -91,7 +114,20 @@ impl Console {
             templates: Vec::new(),
             samples: Default::default(),
         };
-        app.record(false, "工作台已打开。引擎暂停，尚未开始挂机。".into());
+        if app.config_on_disk {
+            app.record(
+                false,
+                format!("工作台已打开（已暂停）。已加载配置：{}", app.display_path),
+            );
+        } else {
+            app.record(
+                false,
+                format!(
+                    "工作台已打开（已暂停）。未找到 {}，当前使用内置默认值。",
+                    app.display_path
+                ),
+            );
+        }
         app.send(Command::Refresh);
         Ok(app)
     }
@@ -184,9 +220,15 @@ impl Console {
         {
             self.notify(true, format!("配置未保存：{err}"));
         } else if self.send(Command::Configure(Box::new(self.draft.clone()))) {
+            self.active = self.draft.clone();
+            self.config_on_disk = true;
             self.dirty = false;
-            self.notify(false, "配置已保存，已向工作线程发送热更新。".into());
+            self.notify(
+                false,
+                format!("配置已保存至 {}，并发送热更新。", self.display_path),
+            );
         } else {
+            self.config_on_disk = true;
             self.notify(true, "文件已保存，但引擎未收到热更新命令。".into());
         }
     }
@@ -195,7 +237,9 @@ impl Console {
         match AppConfig::load(&self.path) {
             Ok(config) => {
                 if self.send(Command::Configure(Box::new(config.clone()))) {
+                    self.active = config.clone();
                     self.draft = config;
+                    self.config_on_disk = true;
                     self.dirty = false;
                     self.notify(false, "已从磁盘重新加载，并发送热更新。".into());
                 }
@@ -204,34 +248,30 @@ impl Console {
         }
     }
 
-    fn dashboard(&mut self, ui: &mut Ui) {
-        heading(
-            ui,
-            "01  /  DASHBOARD",
-            "猫咪厨房控制台",
-            "在这里观察窗口、启动挂机，并查看最近的操作记录。",
-        );
+    fn status_badge(&self, ui: &Ui) -> (&'static str, egui::Color32, egui::Color32) {
+        if self.disconnected {
+            ("已断开", warn_surface(ui), ui.visuals().warn_fg_color)
+        } else if self.exiting {
+            ("正在退出", warn_surface(ui), ui.visuals().warn_fg_color)
+        } else if self.running {
+            ("● 运行中", accent_surface(ui), accent(ui))
+        } else {
+            ("○ 已暂停", muted_surface(ui), ui.visuals().text_color())
+        }
+    }
+
+    fn engine_card(&mut self, ui: &mut Ui) {
         card(ui, "引擎控制", |ui| {
+            let (status, bg, fg) = self.status_badge(ui);
             ui.horizontal_wrapped(|ui| {
-                let status = if self.disconnected {
-                    "已断开"
-                } else if self.exiting {
-                    "正在退出"
-                } else if self.running {
-                    "● 运行中"
-                } else {
-                    "○ 已暂停"
-                };
-                ui.label(RichText::new(status).strong().color(style::accent(ui)));
+                pill(ui, status, bg, fg);
                 ui.add_enabled_ui(!self.disconnected && !self.exiting, |ui| {
-                    if ui
-                        .button(if self.running {
-                            "暂停挂机"
-                        } else {
-                            "启动挂机"
-                        })
-                        .clicked()
-                    {
+                    let clicked = if self.running {
+                        ui.button("暂停挂机").clicked()
+                    } else {
+                        primary_button(ui, "启动挂机").clicked()
+                    };
+                    if clicked {
                         self.send(if self.running {
                             Command::Pause
                         } else {
@@ -243,15 +283,49 @@ impl Console {
                     self.exit(ui.ctx());
                 }
             });
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                if self.active.privileges.ad_free_pass {
+                    pill(ui, "免广告特权已启用", accent_surface(ui), accent(ui));
+                } else {
+                    pill(
+                        ui,
+                        "免广告未启用",
+                        warn_surface(ui),
+                        ui.visuals().warn_fg_color,
+                    );
+                }
+                let upgrade_tag = match self.active.upgrade.mode {
+                    UpgradeMode::LongPress => "升级: 持续长按",
+                    UpgradeMode::Click => "升级: 单击",
+                };
+                pill(
+                    ui,
+                    upgrade_tag,
+                    muted_surface(ui),
+                    ui.visuals().text_color(),
+                );
+                let travel_tag =
+                    if self.active.features.auto_daily_tasks && self.active.tasks.travel_agency {
+                        "旅行社: 开启"
+                    } else {
+                        "旅行社: 关闭"
+                    };
+                pill(ui, travel_tag, muted_surface(ui), ui.visuals().text_color());
+            });
             if self.dirty {
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "有未应用的修改；引擎仍使用上次生效的配置。",
+                    "存在未保存草稿；引擎当前仍按上次生效配置运行。",
                 );
             }
         });
+    }
+
+    fn window_card(&mut self, ui: &mut Ui) {
         card(ui, "锁定窗口", |ui| {
             ui.label(&self.window);
+            ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 if ui.button("刷新窗口").clicked() {
                     self.send(Command::Refresh);
@@ -260,67 +334,135 @@ impl Console {
                     self.send(Command::Capture);
                 }
             });
+            let h = &self.active.hotkeys;
+            ui.weak(format!(
+                "全局快捷键：{} 启停  ·  {} 安全退出  ·  {} 截图",
+                h.toggle_pause, h.safe_exit, h.quick_capture
+            ));
         });
-        card(ui, "本次运行统计", |ui| {
+    }
+
+    fn dashboard(&mut self, ui: &mut Ui) {
+        heading(
+            ui,
+            "01  /  DASHBOARD",
+            "猫咪厨房控制台",
+            "管理自动化启停、查看当前绑定窗口，并追踪实时视觉决策日志。",
+        );
+        if ui.available_width() >= 700.0 {
             ui.columns(2, |cols| {
-                for (col, (label, count)) in cols
-                    .iter_mut()
-                    .zip([("扫描次数", self.scans), ("执行动作", self.actions)])
-                {
-                    col.weak(label);
-                    col.label(RichText::new(count.to_string()).size(24.0).strong());
+                self.engine_card(&mut cols[0]);
+                self.window_card(&mut cols[1]);
+            });
+        } else {
+            self.engine_card(ui);
+            self.window_card(ui);
+        }
+        let missing = self
+            .templates
+            .iter()
+            .filter(|entry| entry.contains("缺失"))
+            .count();
+        let total = self.templates.len();
+        let ready = total.saturating_sub(missing);
+        card(ui, "本次运行概览", |ui| {
+            ui.columns(3, |cols| {
+                let metrics = [
+                    ("视觉扫描次数", self.scans.to_string()),
+                    ("执行输入动作", self.actions.to_string()),
+                    ("模板就绪状态", format!("{ready} / {total}")),
+                ];
+                for (col, (label, value)) in cols.iter_mut().zip(metrics) {
+                    surface_tile(col, |ui| {
+                        ui.weak(label);
+                        ui.label(RichText::new(value).size(22.0).strong().color(accent(ui)));
+                    });
                 }
             });
         });
         card(ui, "实时日志 · 最近 200 条", |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("engine-log")
-                .max_height(190.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    for line in &self.lines {
-                        let severity = if line.warning { "警告" } else { "信息" };
-                        let color = if line.warning {
-                            ui.visuals().warn_fg_color
-                        } else {
-                            ui.visuals().text_color()
-                        };
-                        ui.colored_label(
-                            color,
-                            format!(
-                                "+{:02}:{:02}   {}   {}",
-                                line.at / 60,
-                                line.at % 60,
-                                severity,
-                                line.text
-                            ),
-                        );
+            ui.horizontal(|ui| {
+                ui.weak(format!("当前记录 {} 条", self.lines.len()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("清空日志").clicked() {
+                        self.lines.clear();
                     }
+                });
+            });
+            Frame::new()
+                .fill(ui.visuals().extreme_bg_color)
+                .stroke(subtle_stroke(ui))
+                .corner_radius(8)
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("engine-log")
+                        .max_height(210.0)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if self.lines.is_empty() {
+                                ui.weak("暂无日志。");
+                                return;
+                            }
+                            for line in &self.lines {
+                                let (severity, color) = if line.warning {
+                                    ("警告", ui.visuals().warn_fg_color)
+                                } else {
+                                    ("信息", ui.visuals().text_color())
+                                };
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "+{:02}:{:02}",
+                                            line.at / 60,
+                                            line.at % 60
+                                        ))
+                                        .monospace()
+                                        .weak(),
+                                    );
+                                    ui.label(RichText::new(severity).small().strong().color(
+                                        if line.warning {
+                                            ui.visuals().warn_fg_color
+                                        } else {
+                                            accent(ui)
+                                        },
+                                    ));
+                                    ui.colored_label(color, &line.text);
+                                });
+                            }
+                        });
                 });
         });
     }
 
     fn nav(&mut self, ctx: &Context) {
         egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
-            ui.add_space(5.0);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 style::cat_mark(ui);
-                ui.label(RichText::new("AutoLadle").size(22.0).strong());
-                ui.weak("猫咪和汤  /  工作台");
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("AutoLadle").size(21.0).strong());
+                        ui.weak("猫咪和汤  /  控制台");
+                    });
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .button(if self.dark {
-                            "切换浅色"
+                            "浅色模式"
                         } else {
-                            "切换深色"
+                            "深色模式"
                         })
                         .clicked()
                     {
                         self.dark = !self.dark;
                         style::theme(ctx, self.dark);
                     }
+                    let (status, bg, fg) = self.status_badge(ui);
+                    pill(ui, status, bg, fg);
                 });
             });
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 for (page, name) in [
                     (Page::Dashboard, "控制台"),
@@ -330,6 +472,14 @@ impl Console {
                 ] {
                     ui.selectable_value(&mut self.page, page, name);
                 }
+                if self.dirty {
+                    pill(
+                        ui,
+                        "有未保存修改",
+                        warn_surface(ui),
+                        ui.visuals().warn_fg_color,
+                    );
+                }
             });
             ui.add_space(4.0);
         });
@@ -337,14 +487,20 @@ impl Console {
 
     fn footer(&mut self, ctx: &Context) {
         egui::TopBottomPanel::bottom("configuration").show(ctx, |ui| {
+            ui.add_space(4.0);
             if self.page != Page::Dashboard {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("保存并热更新").clicked() {
+                    let save_clicked = if self.dirty {
+                        primary_button(ui, "保存并热更新").clicked()
+                    } else {
+                        ui.button("保存并热更新").clicked()
+                    };
+                    if save_clicked {
                         self.save();
                     }
                     if ui
                         .button("重新加载")
-                        .on_hover_text("从磁盘覆盖草稿并应用")
+                        .on_hover_text("从磁盘重新读取配置文件并覆盖当前草稿")
                         .clicked()
                     {
                         self.reload();
@@ -359,22 +515,29 @@ impl Console {
                         self.notify(false, "草稿已恢复默认；尚未保存或应用。".into());
                     }
                     ui.weak(if self.dirty {
-                        "有未保存的修改"
+                        "草稿已修改（待保存）"
                     } else {
-                        "草稿未修改"
-                    })
-                    .on_hover_text(self.path.display().to_string());
+                        "草稿已同步"
+                    });
                 });
             }
+            ui.horizontal_wrapped(|ui| {
+                let state = if self.config_on_disk {
+                    "配置文件"
+                } else {
+                    "默认配置（尚未写入文件）"
+                };
+                ui.weak(format!("{state}：{}", self.display_path));
+            });
             if let Some((warning, message)) = &self.notice {
                 let mut dismiss = false;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     dismiss = ui.small_button("收起").clicked();
                     ui.colored_label(
                         if *warning {
                             ui.visuals().warn_fg_color
                         } else {
-                            style::accent(ui)
+                            accent(ui)
                         },
                         message,
                     );
@@ -383,6 +546,7 @@ impl Console {
                     self.notice = None;
                 }
             }
+            ui.add_space(3.0);
         });
     }
 }

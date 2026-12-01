@@ -75,6 +75,20 @@ const ROUND_TEN: &[(u8, &str)] = &[
     (64, "client-1796046226482916900.png"),
     (65, "client-1796046240998193600.png"),
 ];
+const ROUND_ELEVEN: &[(u8, &str)] = &[
+    (66, "client-1796129070468311100.png"),
+    (67, "client-1796129085326828900.png"),
+    (68, "client-1796129088608149000.png"),
+    (69, "client-1796129094959422800.png"),
+    (70, "client-1796129098105412600.png"),
+    (71, "client-1796129100644017600.png"),
+    (72, "client-1796129102810956800.png"),
+    (73, "client-1796129106742875600.png"),
+    (74, "client-1796129109348341800.png"),
+    (75, "client-1796129114456666400.png"),
+    (76, "client-1796129117017071000.png"),
+    (77, "client-1796129122033829500.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -95,6 +109,7 @@ fn filename(n: u8) -> String {
         .chain(SESSION_JAR_TASK)
         .chain(SESSION_FROG)
         .chain(ROUND_TEN)
+        .chain(ROUND_ELEVEN)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -126,7 +141,13 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         .filter(|n| *n != 27)
         .chain(OPTIONAL.iter().map(|&(n, _)| n))
         .collect();
-    for session in [SESSION_540, SESSION_JAR_TASK, SESSION_FROG, ROUND_TEN] {
+    for session in [
+        SESSION_540,
+        SESSION_JAR_TASK,
+        SESSION_FROG,
+        ROUND_TEN,
+        ROUND_ELEVEN,
+    ] {
         let mut present = false;
         for (_, name) in session {
             present |= dir.join(name).try_exists()?;
@@ -150,6 +171,7 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
                 1..=10 => (521, 981),
                 11..=29 => (522, 985),
                 SNAIL..=RECIPE => (535, 1008),
+                66..=77 => (541, 1010),
                 _ => (540, 1010),
             },
             "client{n}"
@@ -240,7 +262,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 50);
+    assert_eq!(annotated.len(), 59);
     Ok(())
 }
 
@@ -261,11 +283,43 @@ const fn label(id: &'static str, present: &'static [u8], area: BoxPx) -> Label {
     Label { id, present, area }
 }
 const LABELS: &[Label] = &[
+    label(
+        "travel_entry",
+        &[
+            2, 3, 4, 5, 6, 7, 9, 12, 13, 28, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58, 59,
+            60, 66, 67,
+        ],
+        (18, 291, 65, 345),
+    ),
+    label(
+        "travel_list_marker",
+        &[69, 71, 72, 77],
+        (368, 290, 486, 396),
+    ),
+    label("travel_claim_btn", &[69], (359, 458, 450, 753)),
+    label("travel_depart_btn", &[77], (359, 458, 450, 637)),
+    label("travel_reward_popup", &[70, 71, 72], (225, 485, 315, 579)),
+    label(
+        "travel_select_marker",
+        &[73, 74, 75, 76],
+        (215, 698, 325, 728),
+    ),
+    label(
+        "travel_quick_select",
+        &[73, 74, 75, 76],
+        (283, 836, 404, 883),
+    ),
+    label(
+        "travel_confirm_btn",
+        &[73, 74, 75, 76],
+        (141, 836, 262, 883),
+    ),
+    label("travel_selected_cancel", &[74, 76], (389, 374, 459, 411)),
     // The facility persists in frames 46..50; white rays obscure its arrow in all five.
     label(
         "upgrade",
         &[
-            2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540, 52, 53, 54, 55, 56, 58, 60,
+            2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540, 52, 53, 54, 55, 56, 58, 60, 67,
         ],
         (56, 802, 82, 837),
     ),
@@ -273,7 +327,7 @@ const LABELS: &[Label] = &[
         "collect_dishes",
         &[
             2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58,
-            59, 60,
+            59, 60, 66, 67,
         ],
         (10, 965, 510, 985),
     ),
@@ -282,7 +336,7 @@ const LABELS: &[Label] = &[
     label("camera_mission", &[28], (461, 627, 503, 671)),
     label(
         "recipe_book",
-        &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 52, 53, 54, 55],
+        &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 52, 53, 54, 55, 66],
         (382, 820, 436, 883),
     ),
     // client13: level-up text covers the envelope; not an actionable banner.
@@ -293,18 +347,18 @@ const LABELS: &[Label] = &[
         &[2, 3, 4, 5, 6, 7, 9, 13, 28, HUD_540, 46, 47, 48, 49, 50],
         (13, 350, 68, 459),
     ),
-    label("event_snail", &[2, 3, 4, 5, 28], (11, 345, 70, 399)),
+    label("event_snail", &[2, 3, 4, 5, 28, 66, 67], (11, 345, 70, 399)),
     // Raw-client centers from the scene itself, not the left-rail icons. The
     // frog and snail have speech bubbles; the airborne yellow pair is above the snail.
     label("frog_entity", &[7, 52, 53, 54, 55], (255, 499, 268, 522)),
-    label("snail_entity", &[28], (252, 493, 272, 524)),
+    label("snail_entity", &[28, 67], (252, 493, 272, 524)),
     label("butterfly_entity", &[28], (245, 430, 258, 441)),
     label("jar_fairy", &[12, 56], (86, 439, 466, 704)),
     label("hot_air_balloon", &[12], (61, 57, 450, 361)),
     label("recipe_bubble", &[5, 9, 13], (18, 269, 502, 872)),
     label(
         "claim_reward",
-        &[8, 10, 11, 12, 56, 29, SNAIL, BUTTERFLY],
+        &[8, 10, 11, 12, 56, 29, 68, SNAIL, BUTTERFLY],
         (185, 544, 367, 701),
     ),
     label("camera_shutter", &[24], (209, 752, 309, 847)),
@@ -329,7 +383,11 @@ const LABELS: &[Label] = &[
     ),
     label("offline_reward_entry", &[2, HUD_540], (211, 834, 297, 903)),
     label("offline_reward_marker", &[11], (174, 347, 350, 419)),
-    label("snail_reward_marker", &[29, SNAIL], (177, 440, 347, 506)),
+    label(
+        "snail_reward_marker",
+        &[29, SNAIL, 68],
+        (177, 440, 347, 506),
+    ),
     label(
         "jar_fairy_entry",
         &[3, 12, 46, 47, 48, 49, 50, 56],
@@ -421,7 +479,7 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
 // Recognition still has to find a real price coin, even though dispatch targets slot one.
 fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
     let (first, pitch, height) = match n {
-        HUD_540..=50 | FROG_EDGE..=60 => (27, 64, 1010),
+        HUD_540..=50 | FROG_EDGE..=60 | 66 | 67 => (27, 64, 1010),
         1..=10 => (29, 62, 981),
         _ => (26, 62, 985),
     };
@@ -437,13 +495,16 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
 // Exact rectangles of the pictured controls, in the original uncropped client.
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
+        (67, "snail_entity") => (245, 493, 297, 542),
+        (68, "claim_reward") => (204, 565, 338, 621),
+        (66 | 67, "collect_dishes") => (12, 989, 530, 1010),
         (56, "claim_reward" | "jar_claim_reward") => (235, 656, 370, 715),
         (56, "jar_fairy_entry") => (270, 880, 326, 920),
         (HUD_540, "offline_reward_entry") => (220, 851, 311, 929),
         (HUD_540..=50 | FROG_EDGE..=60, "collect_dishes") => (13, 991, 525, 1010),
-        (HUD_540 | FROG_EDGE..=60, "upgrade") => (57, 829, 84, 857),
+        (HUD_540 | FROG_EDGE..=60 | 67, "upgrade") => (57, 829, 84, 857),
         (HUD_540..=50, "daily_mission") => (480, 174, 519, 208),
-        (HUD_540 | FROG_EDGE..=55, "recipe_book") => (398, 849, 450, 901),
+        (HUD_540 | FROG_EDGE..=55 | 66, "recipe_book") => (398, 849, 450, 901),
         (FIRST_JAR_FLASH..=50, "jar_fairy_entry") => (261, 850, 338, 930),
         (FROG_EDGE..=55, "frog_prince") => (24, 361, 59, 402),
         (FROG_LOWER_PAN, "frog_entity") => (252, 504, 291, 571),
@@ -729,6 +790,7 @@ fn real_corpus_recognition_and_click_geometry() -> Result<()> {
     // Desaturate only the badge, preserving its luma. Recognition must fail even
     // though the same icon/tab artwork is still present at precisely the same place.
     for (n, id, x, y) in [
+        (67, "travel_entry", 55, 307),
         (28, "daily_mission", 494, 174),
         (28, "recipe_book", 421, 842),
         (28, "camera_mission", 497, 635),
@@ -797,6 +859,7 @@ fn isolated() -> AppConfig {
     c.features.auto_recipe_upgrade = false;
     c.features.auto_daily_tasks = false;
     c.features.auto_random_events = false;
+    c.tasks.travel_agency = false;
     c.tasks.achievement = false;
     c.tasks.daily_mission = false;
     c.tasks.mail_or_gift = false;
@@ -2234,6 +2297,258 @@ fn emerged_jar_claims_once_at_all_five_scales() -> Result<()> {
             )?
             .is_none()
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn travel_entry_badge_ablation_on_the_real_corpus() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let root = Path::new(ROOT);
+    let stock = root.join("assets/templates");
+    let mut manifest: toml::Table =
+        toml::from_str(&fs::read_to_string(stock.join("manifest.toml"))?)?;
+    let entries = manifest
+        .get_mut("templates")
+        .and_then(toml::Value::as_array_mut)
+        .ok_or_else(|| problem("missing templates"))?;
+    entries.retain(|row| row.get("id").and_then(toml::Value::as_str) == Some("travel_entry"));
+    let row = entries
+        .first_mut()
+        .and_then(toml::Value::as_table_mut)
+        .ok_or_else(|| problem("missing travel entry"))?;
+    assert!(row.remove("red_dot").is_some());
+    let tmp = tempfile::tempdir()?;
+    let cfg = autoladle::config::Templates {
+        manifest_path: tmp.path().join("manifest.toml"),
+        override_dir: stock,
+        ..Default::default()
+    };
+    fs::write(&cfg.manifest_path, toml::to_string(&manifest)?)?;
+    let mut plain = TemplateCache::load(&cfg)?;
+    let label = LABELS
+        .iter()
+        .find(|l| l.id == "travel_entry")
+        .ok_or_else(|| problem("missing travel label"))?;
+    let mut errors = [(0, 0); 2];
+    for scale in SCALES {
+        for (&n, original) in corpus.frames {
+            let frame = scaled(original, scale)?;
+            for (cache, (fp, miss)) in [&mut corpus.cache, &mut plain].into_iter().zip(&mut errors)
+            {
+                cache.prepare(frame.width, frame.height)?;
+                let present = cache.detect(label.id, &frame).is_some();
+                let expected = label.present.contains(&n);
+                *fp += usize::from(present && !expected);
+                *miss += usize::from(!present && expected);
+            }
+        }
+    }
+    writeln!(
+        io::stderr().lock(),
+        "travel_entry (FP, FN), {} observations: gated {:?}, plain {:?}",
+        corpus.frames.len() * SCALES.len(),
+        errors[0],
+        errors[1]
+    )?;
+    assert_eq!(errors[0], (0, 0));
+    Ok(())
+}
+
+#[test]
+fn seasonal_snails_land_on_body_and_claim_with_name_hidden_at_all_scales() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.random_events.event_snail = true;
+    cfg.privileges.ad_free_pass = true;
+    for (entry, entity, reward, body, name_y) in [
+        (2, 28, 29, (247, 504, 279, 529), 455),
+        (66, 67, 68, (257, 528, 289, 542), 469),
+    ] {
+        if !corpus.frames.contains_key(&entry) {
+            continue;
+        }
+        for scale in SCALES {
+            let mut engine = AutomationEngine::new();
+            let now = Instant::now();
+            for (n, ms, id) in [
+                (entry, 0, "event_snail"),
+                (entity, 900, "snail_entity"),
+                (reward, 1000, "claim_reward"),
+            ] {
+                let original = corpus
+                    .frames
+                    .get(&n)
+                    .ok_or_else(|| problem("missing seasonal capture"))?;
+                let mut source = fixture(original);
+                if n == reward {
+                    // Replace the entire season-specific name with parchment. Only
+                    // the shared subtitle can identify this reward after this edit.
+                    let i = ((name_y - TOP) * original.width + 161) as usize * 4;
+                    let rgb = [original.rgba[i], original.rgba[i + 1], original.rgba[i + 2]];
+                    paint(
+                        &mut source,
+                        Rect {
+                            x: 176,
+                            y: name_y - TOP,
+                            width: 175,
+                            height: 21,
+                        },
+                        rgb,
+                    );
+                }
+                let frame = scaled(&source, scale)?;
+                corpus.cache.prepare(frame.width, frame.height)?;
+                let action = observe(
+                    &mut engine,
+                    &cfg,
+                    &frame,
+                    &corpus.cache,
+                    now + Duration::from_millis(ms),
+                )?
+                .ok_or_else(|| problem(format!("{} @ {scale}: missing {id}", filename(n))))?;
+                assert_eq!((action.id, action.kind), (id, ActionKind::Click));
+                if n == entity || n == reward {
+                    let bounds = if n == entity {
+                        body
+                    } else if n == 68 {
+                        (204, 565, 338, 621)
+                    } else {
+                        (193, 546, 328, 609)
+                    };
+                    let r = action.bounds;
+                    for (x, y) in [(r.x, r.y), (r.x + r.width - 1, r.y + r.height - 1)] {
+                        let (x, y) = original_point(x, y, &frame, original);
+                        assert!(
+                            inside(bounds, x, y),
+                            "client{n} @ {scale}: ({x},{y}) outside {bounds:?}"
+                        );
+                    }
+                    if n == entity {
+                        // Grass around both creatures is green. The body, shell,
+                        // scarf and outline at this annotated location are warmer.
+                        for y in r.y..r.y + r.height {
+                            for x in r.x..r.x + r.width {
+                                let (xx, yy) = original_point(x, y, &frame, original);
+                                let i = ((yy - TOP) * original.width + xx) as usize * 4;
+                                let rgb = &original.rgba[i..i + 3];
+                                assert!(
+                                    rgb[1] <= rgb[0],
+                                    "client{n} @ {scale}: grass at ({xx},{yy}): {rgb:?}"
+                                );
+                            }
+                        }
+                        assert!(inside_safe_scene(&frame, r));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn travel_claims_dispatches_and_backs_off_on_exhaustion() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    if !corpus.frames.contains_key(&66) {
+        return Ok(());
+    }
+    let mut run = Flow::new(&mut corpus);
+    for (daily, travel) in [(true, false), (false, true)] {
+        run.c.tasks.travel_agency = travel;
+        run.c.features.auto_daily_tasks = daily;
+        for n in [66, 69, 70, 73, 74, 77] {
+            run.idle(n, 0)?;
+        }
+    }
+    run.c.features.auto_daily_tasks = true;
+    run.click(66, 0, "travel_entry")?;
+    for (i, n) in [70, 71, 72].into_iter().enumerate() {
+        let ms = 1000 + i as u64 * 2000;
+        run.click(69, ms, "travel_claim_btn")?;
+        run.idle(n, ms + 100)?;
+        run.idle(n, ms + 599)?;
+        let a = run.click(n, ms + 600, "travel_reward_popup")?;
+        assert!(inside((249, 518, 291, 548), a.x, a.y + TOP));
+    }
+    for (i, (before, after)) in [(73, 74), (75, 76)].into_iter().enumerate() {
+        let ms = 7000 + i as u64 * 3000;
+        run.click(77, ms, "travel_depart_btn")?;
+        run.click(before, ms + 500, "travel_quick_select")?;
+        run.click(after, ms + 1500, "travel_confirm_btn")?;
+    }
+    run.click(77, 13000, "travel_depart_btn")?;
+    run.reject(73, 14000, "travel_quick_select")?;
+    run.click(73, 14100, "travel_quick_select")?;
+    run.click(73, 15100, "travel_quick_select")?;
+    run.idle(73, 15700)?;
+    run.backdrop(73, 16400)?;
+    run.backdrop(77, 17000)?;
+    run.idle(66, 316999)?;
+    run.click(66, 317000, "travel_entry")?;
+    run.click(77, 318000, "travel_depart_btn")?;
+    Ok(())
+}
+
+#[test]
+fn travel_rows_stop_above_ad_and_refresh_at_every_scale() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_daily_tasks = true;
+    cfg.tasks.travel_agency = true;
+    for (n, button, rows) in [(69, "travel_claim_btn", 3), (77, "travel_depart_btn", 2)] {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        for scale in SCALES {
+            let mut source = fixture(original);
+            let mut engine = AutomationEngine::new();
+            let now = Instant::now();
+            let mut remaining: Vec<_> = (0..rows).map(|row| 458 + 117 * row).collect();
+            for step in 0..=rows {
+                let frame = scaled(&source, scale)?;
+                corpus.cache.prepare(frame.width, frame.height)?;
+                let a = observe(
+                    &mut engine,
+                    &cfg,
+                    &frame,
+                    &corpus.cache,
+                    now + Duration::from_secs(2 * u64::from(step)),
+                )?
+                .ok_or_else(|| {
+                    problem(format!("client{n} @ {scale}: missing row action {step}"))
+                })?;
+                if remaining.is_empty() {
+                    assert_eq!(a.kind, ActionKind::ClickBackdrop);
+                    assert!(backdrops(&frame).contains(&a.bounds));
+                } else {
+                    assert_eq!((a.id, a.kind), (button, ActionKind::Click));
+                    let r = a.bounds;
+                    let (x1, y1) = original_point(r.x, r.y, &frame, original);
+                    let (x2, y2) =
+                        original_point(r.x + r.width - 1, r.y + r.height - 1, &frame, original);
+                    let index = remaining.iter().position(|&y| x1>=359 && x2<450 && y1>=y && y2<y+61).ok_or_else(||problem(format!("client{n} @ {scale}: ({x1},{y1})..({x2},{y2}) outside available rows")))?;
+                    let top = remaining.remove(index);
+                    // Turn only this row grey, preserving its lettering. The bottom
+                    // ad and refresh buttons stay teal throughout the empty-list test.
+                    for y in top - TOP..top - TOP + 61 {
+                        for x in 358..451 {
+                            let i = (y * source.width + x) as usize;
+                            source.rgba[4 * i..4 * i + 3].fill(original.gray[i]);
+                        }
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

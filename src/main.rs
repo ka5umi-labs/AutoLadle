@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 use autoladle::{
     config::AppConfig,
@@ -12,7 +13,29 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-const HELP: &str = "AutoLadle · 猫咪和汤\n  autoladle [gui]\n  autoladle inspect\n  autoladle capture [--out <png>]\n  autoladle run [--config <toml>]\n  autoladle validate [--config <toml>]\n默认读取当前目录的 config.toml；若未创建则使用内置默认值。";
+const HELP: &str = "AutoLadle · 猫咪和汤\n  autoladle [gui]\n  autoladle inspect\n  autoladle capture [--out <png>]\n  autoladle run [--config <toml>]\n  autoladle validate [--config <toml>]\n默认读取应用根目录的 config.toml；若未创建则使用内置默认值。";
+fn executable_dirs(exe: &Path) -> impl Iterator<Item = &Path> {
+    exe.ancestors().skip(1).take(3)
+}
+
+fn app_root<'a>(cwd: &'a Path, exe: &'a Path) -> &'a Path {
+    std::iter::once(cwd)
+        .chain(executable_dirs(exe))
+        .find(|dir| {
+            dir.join("config.toml").is_file()
+                || dir.join("assets/templates/manifest.toml").is_file()
+        })
+        .unwrap_or(cwd)
+}
+
+fn launch_path(cwd: &Path, value: &Path) -> std::io::Result<PathBuf> {
+    if value.is_absolute() {
+        Ok(value.to_owned())
+    } else {
+        std::path::absolute(cwd.join(value))
+    }
+}
+
 fn config(path: &Path, explicit: bool) -> Result<AppConfig> {
     if !explicit && !path.try_exists()? {
         tracing::info!("未找到 config.toml，使用默认配置");
@@ -56,10 +79,17 @@ fn app() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let sub = args.next().unwrap_or_else(|| OsString::from("gui"));
     let name = sub.to_str().ok_or_else(|| AppError::Config(HELP.into()))?;
+    if matches!(
+        name,
+        "inspect" | "capture" | "run" | "validate" | "help" | "--help" | "-h"
+    ) {
+        autoladle::platform::console::attach_parent_console();
+    }
     if matches!(name, "help" | "--help" | "-h") {
         println!("{HELP}");
         return Ok(());
     }
+    let cwd = std::env::current_dir()?;
     let mut path = PathBuf::from("config.toml");
     let mut explicit = false;
     let mut output = None;
@@ -69,10 +99,10 @@ fn app() -> Result<()> {
             .filter(|v| !v.is_empty())
             .ok_or_else(|| AppError::Config(HELP.into()))?;
         if matches!(name, "validate" | "run") && opt == "--config" {
-            path = value.into();
+            path = launch_path(&cwd, Path::new(&value))?;
             explicit = true;
         } else if name == "capture" && opt == "--out" {
-            output = Some(PathBuf::from(value));
+            output = Some(launch_path(&cwd, Path::new(&value))?);
         } else {
             return Err(AppError::Config(HELP.into()));
         }
@@ -80,7 +110,22 @@ fn app() -> Result<()> {
     if args.next().is_some() {
         return Err(AppError::Config(HELP.into()));
     }
-    let cfg = config(&path, explicit)?;
+    let exe = std::env::current_exe()?;
+    let root = app_root(&cwd, &exe);
+    std::env::set_current_dir(root)?;
+    let mut cfg = config(&path, explicit)?;
+    // A portable config may sit beside the EXE while the stock assets are still
+    // installed in the repository. Resolve only the missing bundled manifest.
+    let stock = Path::new("assets/templates/manifest.toml");
+    if Some(root) == exe.parent()
+        && cfg.templates.manifest_path == stock
+        && !root.join(stock).try_exists()?
+        && let Some(packaged) = executable_dirs(&exe)
+            .map(|dir| dir.join(stock))
+            .find(|path| path.is_file())
+    {
+        cfg.templates.manifest_path = packaged;
+    }
     if name != "validate" {
         dpi::enable()?;
     }
@@ -133,5 +178,42 @@ fn main() -> ExitCode {
             tracing::error!("{e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn release_launch_and_cwd_precedence() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let repo = tmp.path();
+        let release = repo.join("target/release");
+        let exe = release.join("autoladle.exe");
+        fs::create_dir_all(&release)?;
+        fs::create_dir_all(repo.join("assets/templates"))?;
+        fs::write(repo.join("assets/templates/manifest.toml"), "")?;
+        assert_eq!(app_root(&release, &exe), repo);
+        let other = repo.join("other");
+        fs::create_dir(&other)?;
+        fs::write(other.join("config.toml"), "")?;
+        assert_eq!(app_root(&other, &exe), other);
+        fs::write(release.join("config.toml"), "")?;
+        assert_eq!(app_root(&release, &exe), release);
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_paths_keep_the_launch_directory() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cwd = dir.path().join("target/release");
+        let abs = dir.path().join("custom.toml");
+        assert_eq!(launch_path(&cwd, &abs)?, abs);
+        for name in ["custom.toml", "frame.png"] {
+            assert_eq!(launch_path(&cwd, Path::new(name))?, cwd.join(name));
+        }
+        Ok(())
     }
 }

@@ -24,6 +24,15 @@ use std::{
 // IDs used to distinguish the standard screens and rewards. Custom markers and optional X
 // buttons are permitted; every PNG declared by *any* entry is validated.
 const REQUIRED: &[&str] = &[
+    "travel_entry",
+    "travel_list_marker",
+    "travel_claim_btn",
+    "travel_depart_btn",
+    "travel_reward_popup",
+    "travel_select_marker",
+    "travel_quick_select",
+    "travel_confirm_btn",
+    "travel_selected_cancel",
     "upgrade",
     "offline_reward_entry",
     "jar_fairy_entry",

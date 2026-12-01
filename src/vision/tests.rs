@@ -291,6 +291,15 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
         "cat_gift_claim_all",
         "cat_gift_done_marker",
         "cat_play_drag_marker",
+        "travel_entry",
+        "travel_list_marker",
+        "travel_claim_btn",
+        "travel_depart_btn",
+        "travel_reward_popup",
+        "travel_select_marker",
+        "travel_quick_select",
+        "travel_confirm_btn",
+        "travel_selected_cancel",
         "event_popup_marker",
     ];
     let mut text = synthetic_manifest(&ids)?;

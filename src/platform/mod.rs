@@ -1,5 +1,6 @@
 //! Win32 boundary. Handles passed between threads are snapshots, never owned HWNDs.
 pub mod capture;
+pub mod console;
 pub mod dpi;
 pub mod hotkey;
 pub mod input;

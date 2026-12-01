@@ -76,6 +76,7 @@ pub struct Tasks {
     pub daily_mission: bool,
     pub achievement: bool,
     pub mail_or_gift: bool,
+    pub travel_agency: bool,
 }
 impl Default for Tasks {
     fn default() -> Self {
@@ -83,6 +84,7 @@ impl Default for Tasks {
             daily_mission: true,
             achievement: true,
             mail_or_gift: true,
+            travel_agency: true,
         }
     }
 }
