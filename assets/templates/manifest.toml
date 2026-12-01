@@ -158,14 +158,15 @@ file = "camera_preview.png"
 threshold = 0.93
 roi = { anchor = "BottomCenter", x = -0.35153257, y = 0.01505376, width = 0.15900383, height = 0.08172043 }
 
-# 快门上部圆弧；动作下移至按钮内部。
-# client24.png; canvas crop x=240, y=711, w=42, h=24
+# client24: opaque plus and coin (226,720,33,21); translate to shutter center.
 [[templates]]
 id = "camera_shutter"
 file = "camera_shutter.png"
-threshold = 0.9
-roi = { anchor = "BottomCenter", x = 0.00287356, y = 0.17849462, width = 0.21264368, height = 0.08817204 }
-click_offset_y = 24
+threshold = 0.90
+roi = { anchor = "FullNormalized", x = 0.39, y = 0.69, width = 0.14, height = 0.07 }
+click_bottom_box = { width = 12, height = 8 }
+click_offset_x = 20
+click_offset_y = 63
 
 # 激活的「每日任务」带白色文字描边；与未选页签分开。
 # client20.png; canvas crop x=120, y=173, w=86, h=40
@@ -419,6 +420,14 @@ source_scale = 1.027
 threshold = 0.86
 roi = { anchor = "FullNormalized", x = 0.28, y = 0.09, width = 0.44, height = 0.12 }
 
+# 4933: fixed lettering inside the opaque authorization banner.
+[[templates]]
+id = "wechat_auth_popup_marker"
+file = "wechat_auth_popup_marker.png"
+source_scale = 1.02688172
+threshold = 0.90
+roi = { anchor = "FullNormalized", x = 0.33, y = 0.46, width = 0.34, height = 0.08 }
+
 # 6151 白色省略号气泡 (501,532,19,14)，下移至猫头像。
 [[templates]]
 id = "cat_gift_entry"
@@ -480,16 +489,14 @@ source_scale = 1.027
 threshold = 0.86
 roi = { anchor = "FullNormalized", x = 0.28, y = 0.62, width = 0.44, height = 0.11 }
 
-# 76 张 × 5 档实测：带 / 不带红点均为 0 误报、0 漏识。26 张阳性均有红点，
-# 保留徽点以跳过无提示入口；client4 的宝石遮住上半环，第二裁片取下半环。
+# 6151: pilot and fuselage (488,432,22,29) in the floating right sidebar.
 [[templates]]
 id = "travel_entry"
 file = "travel_entry.png"
-variants = ["travel_entry_lower.png"]
 source_scale = 1.02688172
-threshold = 0.83
-roi = { anchor = "TopLeft", x = 0.01851852, y = 0.23664921, width = 0.12407407, height = 0.08586387 }
-red_dot = { x = 28, y = -12, radius = 3 }
+threshold = 0.70
+roi = { anchor = "FullNormalized", x = 0.85, y = 0.36, width = 0.15, height = 0.32 }
+click_bottom_box = { width = 8, height = 8 }
 
 [[templates]]
 id = "travel_list_marker"

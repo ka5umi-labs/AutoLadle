@@ -892,6 +892,7 @@ impl AutomationEngine {
             "settings_marker",
             "event_popup_marker",
             "invite_popup_marker",
+            "wechat_auth_popup_marker",
         ] {
             if v.visible(marker)? {
                 self.pending = None;

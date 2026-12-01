@@ -214,6 +214,7 @@ fn hud_interrupt(
         "cat_gift_claim_marker",
         "cat_gift_done_marker",
         "invite_popup_marker",
+        "wechat_auth_popup_marker",
     ]) {
         if visible(id)? {
             return Ok(Some(id));
@@ -809,6 +810,7 @@ impl Worker {
             "cat_gift_claim_marker",
             "cat_gift_done_marker",
             "invite_popup_marker",
+            "wechat_auth_popup_marker",
         ]
         .into_iter()
         .chain(super::state_machine::TRAVEL_PAGES)
@@ -1242,6 +1244,7 @@ mod tests {
             "cat_feed_marker",
             "cat_play_drag_marker",
             "invite_popup_marker",
+            "wechat_auth_popup_marker",
             "cat_gift_select_marker",
             "cat_gift_claim_marker",
             "cat_gift_done_marker",

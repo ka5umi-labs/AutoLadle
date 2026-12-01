@@ -89,6 +89,14 @@ const ROUND_ELEVEN: &[(u8, &str)] = &[
     (76, "client-1796129117017071000.png"),
     (77, "client-1796129122033829500.png"),
 ];
+const SHUTTER_542: u8 = 78;
+const HUD_542: u8 = 79;
+const WECHAT_AUTH: u8 = 80;
+const ROUND_TWELVE: &[(u8, &str)] = &[
+    (SHUTTER_542, "client-1796133527558391200.png"),
+    (HUD_542, "client-1796134923901434600.png"),
+    (WECHAT_AUTH, "client-1796134933543982000.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -110,6 +118,7 @@ fn filename(n: u8) -> String {
         .chain(SESSION_FROG)
         .chain(ROUND_TEN)
         .chain(ROUND_ELEVEN)
+        .chain(ROUND_TWELVE)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -147,6 +156,7 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         SESSION_FROG,
         ROUND_TEN,
         ROUND_ELEVEN,
+        ROUND_TWELVE,
     ] {
         let mut present = false;
         for (_, name) in session {
@@ -171,6 +181,7 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
                 1..=10 => (521, 981),
                 11..=29 => (522, 985),
                 SNAIL..=RECIPE => (535, 1008),
+                SHUTTER_542..=WECHAT_AUTH => (542, 1010),
                 66..=77 => (541, 1010),
                 _ => (540, 1010),
             },
@@ -262,7 +273,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 59);
+    assert_eq!(annotated.len(), 60);
     Ok(())
 }
 
@@ -286,10 +297,10 @@ const LABELS: &[Label] = &[
     label(
         "travel_entry",
         &[
-            2, 3, 4, 5, 6, 7, 9, 12, 13, 28, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58, 59,
-            60, 66, 67,
+            2, 3, 4, 5, 7, 9, 12, 13, 28, 45, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58, 59, 60,
+            66, 67,
         ],
-        (18, 291, 65, 345),
+        (480, 538, 520, 574),
     ),
     label(
         "travel_list_marker",
@@ -319,15 +330,60 @@ const LABELS: &[Label] = &[
     label(
         "upgrade",
         &[
-            2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540, 52, 53, 54, 55, 56, 58, 60, 67,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            12,
+            28,
+            HUD_540,
+            52,
+            53,
+            54,
+            55,
+            56,
+            58,
+            60,
+            67,
+            HUD_542,
+            WECHAT_AUTH,
         ],
         (56, 802, 82, 837),
     ),
     label(
         "collect_dishes",
         &[
-            2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58,
-            59, 60, 66, 67,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            12,
+            13,
+            28,
+            HUD_540,
+            46,
+            47,
+            48,
+            49,
+            50,
+            52,
+            53,
+            54,
+            55,
+            56,
+            58,
+            59,
+            60,
+            66,
+            67,
+            HUD_542,
+            WECHAT_AUTH,
         ],
         (10, 965, 510, 985),
     ),
@@ -336,7 +392,9 @@ const LABELS: &[Label] = &[
     label("camera_mission", &[28], (461, 627, 503, 671)),
     label(
         "recipe_book",
-        &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 52, 53, 54, 55, 66],
+        &[
+            2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 52, 53, 54, 55, 66, HUD_542,
+        ],
         (382, 820, 436, 883),
     ),
     // client13: level-up text covers the envelope; not an actionable banner.
@@ -361,7 +419,7 @@ const LABELS: &[Label] = &[
         &[8, 10, 11, 12, 56, 29, 68, SNAIL, BUTTERFLY],
         (185, 544, 367, 701),
     ),
-    label("camera_shutter", &[24], (209, 752, 309, 847)),
+    label("camera_shutter", &[24, SHUTTER_542], (218, 717, 306, 750)),
     // The download glyph remains visible under the client26 success overlay.
     label("camera_preview", &[25, 26], (45, 891, 112, 976)),
     label("task_claim", &[20, 22], (365, 274, 449, 720)),
@@ -426,6 +484,11 @@ const LABELS: &[Label] = &[
         &[2, 3, 4, 5, 6, 7, 9, 28, 58, 59, 60],
         (461, 577, 520, 633),
     ),
+    label(
+        "wechat_auth_popup_marker",
+        &[WECHAT_AUTH],
+        (75, 516, 469, 551),
+    ),
     label("invite_popup_marker", &[57], (182, 168, 357, 222)),
     label("cat_gift_select_marker", &[62], (205, 666, 336, 709)),
     label("cat_gift_claim_marker", &[63], (160, 666, 381, 709)),
@@ -479,7 +542,7 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
 // Recognition still has to find a real price coin, even though dispatch targets slot one.
 fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
     let (first, pitch, height) = match n {
-        HUD_540..=50 | FROG_EDGE..=60 | 66 | 67 => (27, 64, 1010),
+        HUD_540..=50 | FROG_EDGE..=60 | 66 | 67 | HUD_542 | WECHAT_AUTH => (27, 64, 1010),
         1..=10 => (29, 62, 981),
         _ => (26, 62, 985),
     };
@@ -495,16 +558,21 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
 // Exact rectangles of the pictured controls, in the original uncropped client.
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
+        (2..=5, "travel_entry") => (462, 416, 502, 452),
+        (7 | 9 | 28, "travel_entry") => (462, 469, 504, 507),
+        (12 | 13, "travel_entry") => (463, 524, 504, 560),
+        (58..=60, "travel_entry") => (478, 427, 520, 464),
+        (SHUTTER_542, "camera_shutter") => (227, 737, 316, 766),
         (67, "snail_entity") => (245, 493, 297, 542),
         (68, "claim_reward") => (204, 565, 338, 621),
-        (66 | 67, "collect_dishes") => (12, 989, 530, 1010),
+        (66 | 67 | HUD_542 | WECHAT_AUTH, "collect_dishes") => (12, 989, 530, 1010),
         (56, "claim_reward" | "jar_claim_reward") => (235, 656, 370, 715),
         (56, "jar_fairy_entry") => (270, 880, 326, 920),
         (HUD_540, "offline_reward_entry") => (220, 851, 311, 929),
         (HUD_540..=50 | FROG_EDGE..=60, "collect_dishes") => (13, 991, 525, 1010),
-        (HUD_540 | FROG_EDGE..=60 | 67, "upgrade") => (57, 829, 84, 857),
+        (HUD_540 | FROG_EDGE..=60 | 67 | HUD_542 | WECHAT_AUTH, "upgrade") => (57, 829, 84, 857),
         (HUD_540..=50, "daily_mission") => (480, 174, 519, 208),
-        (HUD_540 | FROG_EDGE..=55 | 66, "recipe_book") => (398, 849, 450, 901),
+        (HUD_540 | FROG_EDGE..=55 | 66 | HUD_542, "recipe_book") => (398, 849, 450, 901),
         (FIRST_JAR_FLASH..=50, "jar_fairy_entry") => (261, 850, 338, 930),
         (FROG_EDGE..=55, "frog_prince") => (24, 361, 59, 402),
         (FROG_LOWER_PAN, "frog_entity") => (252, 504, 291, 571),
@@ -711,6 +779,7 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                 if matches!(
                     l.id,
                     "recipe_upgrade_btn"
+                        | "travel_entry"
                         | "recipe_book"
                         | "jar_fairy_entry"
                         | "achievement_tab"
@@ -790,7 +859,6 @@ fn real_corpus_recognition_and_click_geometry() -> Result<()> {
     // Desaturate only the badge, preserving its luma. Recognition must fail even
     // though the same icon/tab artwork is still present at precisely the same place.
     for (n, id, x, y) in [
-        (67, "travel_entry", 55, 307),
         (28, "daily_mission", 494, 174),
         (28, "recipe_book", 421, 842),
         (28, "camera_mission", 497, 635),
@@ -956,7 +1024,11 @@ impl<'a> Flow<'a> {
             && id != "collect_dishes"
         {
             assert!(
-                inside(area(n, l), a.x, a.y + TOP),
+                if id == "camera_shutter" {
+                    in_shutter_core(n, a.x, a.y + TOP)
+                } else {
+                    inside(area(n, l), a.x, a.y + TOP)
+                },
                 "client{n}: {a:?} outside {:?}",
                 l.area
             );
@@ -2301,59 +2373,172 @@ fn emerged_jar_claims_once_at_all_five_scales() -> Result<()> {
     Ok(())
 }
 
+// Original-client centers of the inner shutter circles. The sampled click and
+// every possible corner of its box must fit within 14 px of these centers.
+fn in_shutter_core(n: u8, x: u32, y: u32) -> bool {
+    let (cx, cy) = if n == SHUTTER_542 {
+        (271, 821)
+    } else {
+        (262, 800)
+    };
+    x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2) <= 14 * 14
+}
+
 #[test]
-fn travel_entry_badge_ablation_on_the_real_corpus() -> Result<()> {
+fn opaque_camera_bubble_dispatches_inside_shutter_at_all_scales() -> Result<()> {
     let Some(mut corpus) = Corpus::open()? else {
         return Ok(());
     };
-    let root = Path::new(ROOT);
-    let stock = root.join("assets/templates");
-    let mut manifest: toml::Table =
-        toml::from_str(&fs::read_to_string(stock.join("manifest.toml"))?)?;
-    let entries = manifest
-        .get_mut("templates")
-        .and_then(toml::Value::as_array_mut)
-        .ok_or_else(|| problem("missing templates"))?;
-    entries.retain(|row| row.get("id").and_then(toml::Value::as_str) == Some("travel_entry"));
-    let row = entries
-        .first_mut()
-        .and_then(toml::Value::as_table_mut)
-        .ok_or_else(|| problem("missing travel entry"))?;
-    assert!(row.remove("red_dot").is_some());
-    let tmp = tempfile::tempdir()?;
-    let cfg = autoladle::config::Templates {
-        manifest_path: tmp.path().join("manifest.toml"),
-        override_dir: stock,
-        ..Default::default()
-    };
-    fs::write(&cfg.manifest_path, toml::to_string(&manifest)?)?;
-    let mut plain = TemplateCache::load(&cfg)?;
-    let label = LABELS
-        .iter()
-        .find(|l| l.id == "travel_entry")
-        .ok_or_else(|| problem("missing travel label"))?;
-    let mut errors = [(0, 0); 2];
-    for scale in SCALES {
-        for (&n, original) in corpus.frames {
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.random_events.camera_mission = true;
+    for n in [24, SHUTTER_542] {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        for scale in SCALES {
             let frame = scaled(original, scale)?;
-            for (cache, (fp, miss)) in [&mut corpus.cache, &mut plain].into_iter().zip(&mut errors)
-            {
-                cache.prepare(frame.width, frame.height)?;
-                let present = cache.detect(label.id, &frame).is_some();
-                let expected = label.present.contains(&n);
-                *fp += usize::from(present && !expected);
-                *miss += usize::from(!present && expected);
+            corpus.cache.prepare(frame.width, frame.height)?;
+            let (raw, score) = corpus
+                .cache
+                .detect_scored("camera_shutter", &frame)
+                .ok_or_else(|| problem(format!("{} @ {scale}: no camera bubble", filename(n))))?;
+            assert!(score >= 0.90);
+            let a = observe(
+                &mut AutomationEngine::new(),
+                &cfg,
+                &frame,
+                &corpus.cache,
+                Instant::now(),
+            )?
+            .ok_or_else(|| problem("missing shutter click"))?;
+            assert_eq!((a.id, a.kind), ("camera_shutter", ActionKind::Click));
+            let r = a.bounds;
+            assert_eq!(Some(r), corpus.cache.action_rect(a.id, raw));
+            for x in [r.x, r.x + r.width - 1] {
+                for y in [r.y, r.y + r.height - 1] {
+                    let (cx, cy) = original_point(x, y, &frame, original);
+                    assert!(
+                        in_shutter_core(n, cx, cy),
+                        "{} @ {scale}: corner ({cx},{cy})",
+                        filename(n)
+                    );
+                }
             }
+            let (x, y) = original_point(a.x, a.y, &frame, original);
+            assert!(in_shutter_core(n, x, y));
+            println!(
+                "{} @ {scale} permille: ZNCC {score:.5}, client click ({x},{y})",
+                filename(n)
+            );
         }
     }
-    writeln!(
-        io::stderr().lock(),
-        "travel_entry (FP, FN), {} observations: gated {:?}, plain {:?}",
-        corpus.frames.len() * SCALES.len(),
-        errors[0],
-        errors[1]
-    )?;
-    assert_eq!(errors[0], (0, 0));
+    Ok(())
+}
+
+#[test]
+fn travel_entry_requires_the_plane_even_with_both_decoys_present() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    for (n, plane) in [(60, (478, 427, 520, 464)), (67, (480, 538, 520, 574))] {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        // Erase only the plane. Leave the left ring and the red car intact.
+        let (l, t, r, b) = plane;
+        let mut erased = fixture(original);
+        paint(
+            &mut erased,
+            Rect {
+                x: l,
+                y: t - TOP,
+                width: r - l,
+                height: b - t,
+            },
+            [143, 186, 129],
+        );
+        assert!(erased.refresh_gray());
+        for scale in SCALES {
+            let frame = scaled(original, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            let hit = corpus
+                .cache
+                .detect("travel_entry", &frame)
+                .and_then(|r| corpus.cache.action_rect("travel_entry", r))
+                .ok_or_else(|| problem(format!("{} @ {scale}: missing plane", filename(n))))?;
+            for (x, y) in [
+                (hit.x, hit.y),
+                (hit.x + hit.width - 1, hit.y + hit.height - 1),
+            ] {
+                let (cx, cy) = original_point(x, y, &frame, original);
+                assert!(inside(plane, cx, cy));
+            }
+            assert!(
+                corpus
+                    .cache
+                    .detect("travel_entry", &scaled(&erased, scale)?)
+                    .is_none()
+            );
+        }
+    }
+    for n in [HUD_542, WECHAT_AUTH] {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        for scale in SCALES {
+            let frame = scaled(original, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            assert!(corpus.cache.detect("travel_entry", &frame).is_none());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn wechat_auth_owns_the_frame_while_bottom_controls_still_match() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let Some(original) = corpus.frames.get(&WECHAT_AUTH) else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_upgrade = true;
+    cfg.features.auto_collect_dishes = true;
+    for scale in SCALES {
+        let frame = scaled(original, scale)?;
+        corpus.cache.prepare(frame.width, frame.height)?;
+        for id in ["wechat_auth_popup_marker", "upgrade", "collect_dishes"] {
+            assert!(corpus.cache.detect(id, &frame).is_some(), "{id} @ {scale}");
+        }
+        cfg.features.auto_popup_recovery = true;
+        let a = observe(
+            &mut AutomationEngine::new(),
+            &cfg,
+            &frame,
+            &corpus.cache,
+            Instant::now(),
+        )?
+        .ok_or_else(|| problem("missing authorization backdrop click"))?;
+        assert_eq!(
+            (a.id, a.kind),
+            ("wechat_auth_popup_marker", ActionKind::ClickBackdrop)
+        );
+        assert!(backdrops(&frame).contains(&a.bounds));
+        assert!(frame.gray[(a.y * frame.width + a.x) as usize] < 152);
+        cfg.features.auto_popup_recovery = false;
+        assert_eq!(
+            observe(
+                &mut AutomationEngine::new(),
+                &cfg,
+                &frame,
+                &corpus.cache,
+                Instant::now()
+            )?,
+            None
+        );
+    }
     Ok(())
 }
 

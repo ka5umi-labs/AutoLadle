@@ -74,6 +74,7 @@ const REQUIRED: &[&str] = &[
     "cat_feed_normal",
     "cat_play_marker",
     "invite_popup_marker",
+    "wechat_auth_popup_marker",
     "cat_gift_entry",
     "cat_play_entry",
     "cat_gift_select_marker",

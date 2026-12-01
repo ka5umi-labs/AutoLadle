@@ -284,6 +284,7 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
         "cat_feed_x2",
         "cat_play_marker",
         "invite_popup_marker",
+        "wechat_auth_popup_marker",
         "cat_gift_entry",
         "cat_play_entry",
         "cat_gift_select_marker",
