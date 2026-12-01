@@ -114,3 +114,21 @@ pub(crate) fn first_dish_slot(width: u32, height: u32) -> Option<Rect> {
     };
     FIRST.project(522, 930, width, height)
 }
+/// Window-normalized playable field. Round the input boundary *inwards*, so a
+/// rounding pixel retained by an outward-projected search ROI never authorizes
+/// pressing on a sidebar. Rendering DPI and game camera zoom do not affect it.
+pub(crate) fn safe_scene(width: u32, height: u32) -> Option<Rect> {
+    let axis = |extent: u32, lo: u32, hi: u32| {
+        let low = (u64::from(extent) * u64::from(lo)).div_ceil(100) as u32;
+        let high = (u64::from(extent) * u64::from(hi) / 100) as u32;
+        (low < high).then(|| (low, high - low))
+    };
+    let (x, width) = axis(width, 14, 86)?;
+    let (y, height) = axis(height, 16, 82)?;
+    Some(Rect {
+        x,
+        y,
+        width,
+        height,
+    })
+}

@@ -19,7 +19,7 @@ use std::{
 
 const TOP: u32 = 55;
 // Five flash frames have a badged clipboard and prices but no badge on the recipe book.
-const HUD: &[u8] = &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 46, 47, 48, 49, 50];
+const BADGED_CLIPBOARDS: &[u8] = &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 46, 47, 48, 49, 50];
 // Numeric keys are test-only: the matcher never sees a filename or corpus index.
 const SNAIL: u8 = 30;
 const BUTTERFLY: u8 = 31;
@@ -55,6 +55,14 @@ const SESSION_JAR_TASK: &[(u8, &str)] = &[
     (50, "client-1796038279135463000.png"),
     (TASK_540, "client-1796038335721671800.png"),
 ];
+const FROG_EDGE: u8 = 52;
+const FROG_LOWER_PAN: u8 = 54;
+const SESSION_FROG: &[(u8, &str)] = &[
+    (FROG_EDGE, "client-1796042770067477300.png"),
+    (53, "client-1796042771526448700.png"),
+    (FROG_LOWER_PAN, "client-1796042778680660400.png"),
+    (55, "client-1796042781459377300.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -73,6 +81,7 @@ fn filename(n: u8) -> String {
         .iter()
         .chain(SESSION_540)
         .chain(SESSION_JAR_TASK)
+        .chain(SESSION_FROG)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -104,7 +113,7 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         .filter(|n| *n != 27)
         .chain(OPTIONAL.iter().map(|&(n, _)| n))
         .collect();
-    for session in [SESSION_540, SESSION_JAR_TASK] {
+    for session in [SESSION_540, SESSION_JAR_TASK, SESSION_FROG] {
         let mut present = false;
         for (_, name) in session {
             present |= dir.join(name).try_exists()?;
@@ -242,21 +251,27 @@ const LABELS: &[Label] = &[
     // The facility persists in frames 46..50; white rays obscure its arrow in all five.
     label(
         "upgrade",
-        &[2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540],
+        &[2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540, 52, 53, 54, 55],
         (56, 802, 82, 837),
     ),
-    label("collect_dishes", HUD, (10, 965, 510, 985)),
+    label(
+        "collect_dishes",
+        &[
+            2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 46, 47, 48, 49, 50, 52, 53, 54, 55,
+        ],
+        (10, 965, 510, 985),
+    ),
     // client28's clipboard has a coral badge at (494,174), just like client2.
-    label("daily_mission", HUD, (462, 166, 502, 206)),
+    label("daily_mission", BADGED_CLIPBOARDS, (462, 166, 502, 206)),
     label("camera_mission", &[28], (461, 627, 503, 671)),
     label(
         "recipe_book",
-        &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540],
+        &[2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 52, 53, 54, 55],
         (382, 820, 436, 883),
     ),
     // client13: level-up text covers the envelope; not an actionable banner.
     label("mail_banner", &[12, 28], (236, 185, 290, 237)),
-    label("frog_prince", &[6, 7], (16, 343, 69, 397)),
+    label("frog_prince", &[6, 7, 52, 53, 54, 55], (16, 343, 69, 397)),
     label(
         "butterfly",
         &[2, 3, 4, 5, 6, 7, 9, 13, 28, HUD_540, 46, 47, 48, 49, 50],
@@ -265,7 +280,7 @@ const LABELS: &[Label] = &[
     label("event_snail", &[2, 3, 4, 5, 28], (11, 345, 70, 399)),
     // Raw-client centers from the scene itself, not the left-rail icons. The
     // frog and snail have speech bubbles; the airborne yellow pair is above the snail.
-    label("frog_entity", &[7], (255, 499, 268, 522)),
+    label("frog_entity", &[7, 52, 53, 54, 55], (255, 499, 268, 522)),
     label("snail_entity", &[28], (252, 493, 272, 524)),
     label("butterfly_entity", &[28], (245, 430, 258, 441)),
     label("jar_fairy", &[12], (86, 439, 466, 704)),
@@ -374,7 +389,7 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
 // Recognition still has to find a real price coin, even though dispatch targets slot one.
 fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
     let (first, pitch, height) = match n {
-        HUD_540..=50 => (27, 64, 1010),
+        HUD_540..=50 | FROG_EDGE..=55 => (27, 64, 1010),
         1..=10 => (29, 62, 981),
         _ => (26, 62, 985),
     };
@@ -391,11 +406,14 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
         (HUD_540, "offline_reward_entry") => (220, 851, 311, 929),
-        (HUD_540..=50, "collect_dishes") => (13, 991, 525, 1010),
-        (HUD_540, "upgrade") => (57, 829, 84, 857),
+        (HUD_540..=50 | FROG_EDGE..=55, "collect_dishes") => (13, 991, 525, 1010),
+        (HUD_540 | FROG_EDGE..=55, "upgrade") => (57, 829, 84, 857),
         (HUD_540..=50, "daily_mission") => (480, 174, 519, 208),
-        (HUD_540, "recipe_book") => (398, 849, 450, 901),
+        (HUD_540 | FROG_EDGE..=55, "recipe_book") => (398, 849, 450, 901),
         (FIRST_JAR_FLASH..=50, "jar_fairy_entry") => (261, 850, 338, 930),
+        (FROG_EDGE..=55, "frog_prince") => (24, 361, 59, 402),
+        (FROG_LOWER_PAN, "frog_entity") => (252, 504, 291, 571),
+        (FROG_EDGE..=55, "frog_entity") => (252, 731, 291, 796),
         (TASK_540, "achievement_tab") => (270, 225, 475, 268),
         (TASK_540, "task_marker") => (65, 219, 271, 269),
         (8 | 10 | 29, "claim_reward") => (193, 546, 328, 609),
@@ -444,6 +462,55 @@ fn original_point(x: u32, y: u32, f: &FrameBuffer, original: &FrameBuffer) -> (u
         TOP + (y * original.height + f.height / 2) / f.height,
     )
 }
+// Distinct from grass (142,186,129), the frog has olive skin (162,183,118)
+// and a pale belly (195,212,183). Allow bilinear blends of skin, belly and
+// shaded edges. Restricting both chroma differences excludes the nearby lawn,
+// white speech balloon and dark outline even in the same head/torso crop.
+fn frog_skin(rgb: &[u8]) -> bool {
+    let (r, g, b) = (i16::from(rgb[0]), i16::from(rgb[1]), i16::from(rgb[2]));
+    (135..=203).contains(&r) && (2..=30).contains(&(g - r)) && (7..=54).contains(&(r - b))
+}
+
+fn frog_click_pixels(n: u8, action: Rect, f: &FrameBuffer, original: &FrameBuffer) -> Result<()> {
+    // Raw client-pixel annotations of the torso; the crown, ground and balloon
+    // are outside these vertical bounds. Check the color on both rasters.
+    let torso = match n {
+        7 => (254, 510, 269, 523),
+        FROG_LOWER_PAN => (253, 529, 288, 565),
+        FROG_EDGE | 53 | 55 => (253, 752, 288, 790),
+        _ => return Err(problem(format!("missing frog body annotation for {n}"))),
+    };
+    for y in action.y..action.y + action.height {
+        for x in action.x..action.x + action.width {
+            let (rx, ry) = original_point(x, y, f, original);
+            let scaled_index = ((y * f.width + x) * 4) as usize;
+            let raw_index = (((ry - TOP) * original.width + rx) * 4) as usize;
+            let pixel = &f.rgba[scaled_index..scaled_index + 3];
+            if !inside(torso, rx, ry)
+                || !frog_skin(pixel)
+                || !frog_skin(&original.rgba[raw_index..raw_index + 3])
+            {
+                return Err(problem(format!(
+                    "{} ({}x{}): frog action {action:?} includes non-body pixel ({x},{y}) {pixel:?}, raw ({rx},{ry})",
+                    filename(n),
+                    f.width,
+                    f.height
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn inside_safe_scene(f: &FrameBuffer, rect: Rect) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && rect.x * 100 >= 14 * f.width
+        && (rect.x + rect.width) * 100 <= 86 * f.width
+        && rect.y * 100 >= 16 * f.height
+        && (rect.y + rect.height) * 100 <= 82 * f.height
+}
+
 // Each scale has its own calibration/cache; private PNGs stay decoded only once.
 fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<String>)> {
     let mut cache = stock_cache(Path::new(ROOT))?;
@@ -496,6 +563,16 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                         l.id
                     ))
                 })?;
+                if matches!(l.id, "frog_entity" | "snail_entity" | "butterfly_entity")
+                    && !(inside_safe_scene(frame, r) && inside_safe_scene(frame, action))
+                {
+                    mistakes.push(format!("{} @ {pct}% / {} outside playable scene: detection {r:?}, action {action:?}", filename(n), l.id));
+                }
+                if l.id == "frog_entity"
+                    && let Err(e) = frog_click_pixels(n, action, frame, original)
+                {
+                    mistakes.push(e.to_string());
+                }
                 if l.id == "collect_dishes" && !on_shelf_coin(n, x, y) {
                     mistakes.push(format!(
                         "{} @ {pct}%: ({x},{y}) misses the shelf coins",
@@ -519,7 +596,7 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                         "recipe_upgrade_btn" => recipe_core(n),
                         "jar_fairy_entry" if n >= FIRST_JAR_FLASH => (270, 883, 325, 918),
                         "jar_fairy_entry" => (266, 859, 317, 896),
-                        "recipe_book" if n == HUD_540 => (402, 859, 438, 896),
+                        "recipe_book" if n == HUD_540 || n >= FROG_EDGE => (402, 859, 438, 896),
                         "recipe_book" => (388, 836, 423, 873),
                         _ => bounds,
                     };
@@ -678,13 +755,18 @@ impl<'a> Flow<'a> {
     fn tick(&mut self, n: u8, ms: u64) -> Result<Option<Action>> {
         let (f, cache) = self.corpus.select(n)?;
         let mut sink = Recorder::default();
-        let a = self.engine.step(
-            &self.c,
-            f,
-            &mut RealDetector(cache),
-            &mut sink,
-            self.origin + Duration::from_millis(ms),
-        )?;
+        let now = self.origin + Duration::from_millis(ms);
+        // Record and acknowledge at the simulated instant, so a slow recognition
+        // pass cannot shift a ten- or 45-second boundary in this replay.
+        let a = if let Some(plan) =
+            self.engine
+                .plan(&self.c, f, &mut RealDetector(cache), now, true)?
+        {
+            let result = sink.execute(plan.action(), &self.c);
+            self.engine.finish_at(plan, result, now)?
+        } else {
+            None
+        };
         assert_eq!(sink.0, a, "client{n} @ {ms}ms");
         if let Some(act) = a {
             let r = act.bounds;
@@ -1063,7 +1145,12 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
         );
         run.click(popup, 1901, "claim_reward")?; // no waiting for entry cooldown or the next pan
 
-        // Same entry, but no target in view. Don't keep tapping the same spot.
+        // A completed claim starts a fresh ordinary ten-second entry cooldown.
+        run.idle(start, 11_900)?;
+        run.click(start, 11_901, id)?;
+
+        // Without a creature, the frog never authorizes a guess. The other two
+        // entries permit one HUD-validated fallback before yielding the scene.
         let mut blind = Flow::new(run.corpus);
         blind.c.features.auto_random_events = true;
         event.enable(&mut blind.c, true);
@@ -1071,23 +1158,29 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
         blind.click(start, 0, id)?;
         let (frame, cache) = blind.corpus.select(start)?;
         assert!(cache.detect(entity, frame).is_none());
-        let y = if matches!(event, Event::Butterfly) {
-            [40, 48, 54]
+        if matches!(event, Event::Frog) {
+            blind.idle(start, 900)?;
         } else {
-            [48, 42, 54]
-        };
-        let hotspots = y.map(|y| percent_rect(frame, 46, y, 8, 6));
-        for (t, zone) in [900, 1800, 2700].into_iter().zip(hotspots) {
-            blind.idle(start, t - 1)?;
-            let a = blind.action(start, t)?;
+            let y = if matches!(event, Event::Butterfly) {
+                40
+            } else {
+                48
+            };
+            let zone = percent_rect(frame, 46, y, 8, 6);
+            let a = blind.action(start, 900)?;
             assert_eq!(
-                (a.kind, a.bounds),
-                (ActionKind::Click, zone),
-                "{id} @ {t}ms"
+                (a.id, a.kind, a.bounds),
+                ("event_center", ActionKind::Click, zone)
             );
         }
-        blind.idle(start, 3600)?;
-        blind.idle(start, 9999)?;
+        blind.idle(start, 1799)?;
+        blind.c.features.auto_collect_dishes = true;
+        blind.target(start, 1800, "collect_dishes", ActionKind::RapidTap)?;
+        blind.c.features.auto_collect_dishes = false;
+        for ms in [11_800, 46_799] {
+            blind.idle(start, ms)?;
+        }
+        blind.click(start, 46_800, id)?;
     }
     // Reward observed during camera settling preempts the pending center tap;
     // revoking the pass between those frames must take effect immediately.
@@ -1106,10 +1199,12 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
     timeout.c.features.auto_collect_dishes = true;
     // After prolonged loss of the event, resume normal HUD work, not a stale center tap.
     timeout.idle(13, 899)?;
-    // Still following after 9.999 seconds, even though other HUD work is enabled.
-    assert_eq!(timeout.action(13, 9999)?.id, "event_center");
-    // The late attempt must not reset the ten-second deadline.
+    // No intermediate probes during this gap: at the exact TTL the frog is
+    // cooled down, while unrelated sales are free to resume immediately.
     timeout.target(13, 10_000, "collect_dishes", ActionKind::RapidTap)?;
+    timeout.c.features.auto_collect_dishes = false;
+    timeout.idle(7, 54_999)?;
+    timeout.click(7, 55_000, "frog_prince")?;
     Ok(())
 }
 #[test]
@@ -1605,6 +1700,56 @@ fn recipe_panel_dispatch_targets_the_button_core_never_the_grey_control() -> Res
                     recipe_core(n)
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn frog_pan_hits_the_body_at_900_ms_at_both_zoom_levels_and_the_map_edge() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.random_events.frog_prince = true;
+    cfg.privileges.ad_free_pass = true;
+    for n in [7, 52, 53, 54, 55] {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        let sidebar = if n == 7 { 6 } else { FROG_EDGE };
+        let start = corpus
+            .frames
+            .get(&sidebar)
+            .ok_or_else(|| problem("missing pre-pan HUD"))?;
+        for scale in SCALES {
+            let hud = scaled(start, scale)?;
+            let f = scaled(original, scale)?;
+            corpus.cache.prepare(f.width, f.height)?;
+            let mut engine = AutomationEngine::new();
+            let now = Instant::now();
+            let opener = observe(&mut engine, &cfg, &hud, &corpus.cache, now)?;
+            assert_eq!(
+                opener.map(|a| (a.id, a.kind)),
+                Some(("frog_prince", ActionKind::Click))
+            );
+            let tick = |ms| now + Duration::from_millis(ms);
+            assert!(observe(&mut engine, &cfg, &f, &corpus.cache, tick(899))?.is_none());
+            let a = observe(&mut engine, &cfg, &f, &corpus.cache, tick(900))?.ok_or_else(|| {
+                problem(format!(
+                    "{} @ {scale}‰: no frog body action after camera pan",
+                    filename(n)
+                ))
+            })?;
+            assert_eq!((a.id, a.kind), ("frog_entity", ActionKind::Click));
+            let expected = corpus
+                .cache
+                .detect("frog_entity", &f)
+                .and_then(|r| corpus.cache.action_rect("frog_entity", r));
+            assert_eq!(Some(a.bounds), expected);
+            assert!(inside_safe_scene(&f, a.bounds) && a.bounds.contains(a.x, a.y));
+            frog_click_pixels(n, a.bounds, &f, original)?;
         }
     }
     Ok(())

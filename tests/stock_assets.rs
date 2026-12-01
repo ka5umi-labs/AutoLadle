@@ -55,6 +55,26 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
             );
             cache.prepare(w, h)?;
             for item in &catalog.templates {
+                if matches!(
+                    item.id.as_str(),
+                    "frog_entity" | "snail_entity" | "butterfly_entity"
+                ) {
+                    let r = item
+                        .roi
+                        .project(catalog.base_width, catalog.base_height, w, h)
+                        .ok_or_else(|| {
+                            AppError::Config(format!("empty scene ROI for {}", item.id))
+                        })?;
+                    // Cover the lower edge and both lateral edges after a camera pan;
+                    // keep a real margin around currency, rails, and the dish shelf.
+                    for x in [w * 16 / 100, w * 84 / 100] {
+                        for y in [h * 18 / 100, h * 80 / 100] {
+                            assert!(r.contains(x, y), "{}: ROI {r:?} misses ({x},{y})", item.id);
+                        }
+                    }
+                    assert!(r.x >= w * 13 / 100 && r.x + r.width <= w * 87 / 100);
+                    assert!(r.y >= h * 15 / 100 && r.y + r.height <= h * 83 / 100);
+                }
                 if item.id == "jar_fairy_entry" {
                     assert!(item.requires_ad_free, "stock entry must declare the gate");
                     assert!(matches!(item.roi.anchor, Anchor::BottomCenter));

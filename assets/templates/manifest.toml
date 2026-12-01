@@ -304,16 +304,19 @@ min_saturation = 0.16
 requires_ad_free = true
 variants = ["claim_reward_arrows.png", "claim_reward_parchment.png", "jar_claim_reward.png"]
 
-# client7.png raw (x,y,w,h): context=(254,492,15,30), body=(254,504,15,18).
+# client7.png: (254,492,15,30), (254,504,15,18). Close: client-1796042770067477300.png
+# raw (253,711,34,67), (253,740,34,38). Mid: 23x26 bilinear resize of the close body.
 # 气泡与身体用于定位；无气泡时匹配身体变体，两者仅点底部身体内部。
 [[templates]]
 id = "frog_entity"
 file = "frog_entity.png"
-variants = ["frog_entity_body.png"]
+variants = ["frog_entity_body.png", "frog_entity_close.png", "frog_entity_close_body.png", "frog_entity_mid_body.png"]
 threshold = 0.89
 requires_ad_free = true
-click_bottom_box = { width = 8, height = 7 }
-roi = { anchor = "Center", x = 0, y = 0, width = 0.56, height = 0.48 }
+click_bottom_box = { width = 3, height = 2 }
+click_offset_x = 3
+click_offset_y = -5
+roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.66 }
 
 # client28.png raw (x,y,w,h): context=(244,474,36,55), body=(244,503,36,26).
 # 气泡与身体用于定位；无气泡时匹配身体变体，两者仅点底部身体内部。
@@ -324,7 +327,7 @@ variants = ["snail_entity_body.png"]
 threshold = 0.90
 requires_ad_free = true
 click_bottom_box = { width = 18, height = 10 }
-roi = { anchor = "Center", x = 0, y = 0, width = 0.56, height = 0.48 }
+roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.66 }
 
 # client28.png: raw client (x,y,w,h) = 244,430,15,11; canvas y = 375.
 # Left yellow butterfly with raised wings, not the cyan glow below.
@@ -333,7 +336,7 @@ id = "butterfly_entity"
 file = "butterfly_entity.png"
 threshold = 0.92
 requires_ad_free = true
-roi = { anchor = "Center", x = 0, y = 0, width = 0.56, height = 0.48 }
+roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.66 }
 
 # client-1796020059541202100.png; raw client x=171, y=288, w=203, h=22 (535x1008).
 [[templates]]

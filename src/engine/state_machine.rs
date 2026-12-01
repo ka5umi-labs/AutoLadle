@@ -13,7 +13,7 @@ use crate::{
     error::{AppError, Result},
     vision::{
         FrameBuffer,
-        roi::{Rect, first_dish_slot},
+        roi::{Rect, first_dish_slot, safe_scene},
     },
 };
 
@@ -69,6 +69,8 @@ pub trait ActionExecutor {
 const PANEL_SETTLE: Duration = Duration::from_millis(750);
 const CAMERA_PAN_SETTLE: Duration = Duration::from_millis(900);
 const CLAIM_SETTLE: Duration = Duration::from_millis(1500);
+const SIDEBAR_BACKOFF: Duration = Duration::from_secs(45);
+const MAX_SCENE_TAPS: u8 = 3;
 const FOLLOW_TTL: Duration = Duration::from_secs(10);
 const PANEL_TTL: Duration = Duration::from_secs(35);
 const CLOSE_INTERVAL: Duration = Duration::from_millis(1200);
@@ -155,12 +157,29 @@ fn needs_follow(id: &str) -> bool {
         )
 }
 
+fn scene_entity(entry: &str) -> Option<&'static str> {
+    match entry {
+        "frog_prince" => Some("frog_entity"),
+        "event_snail" => Some("snail_entity"),
+        "butterfly" => Some("butterfly_entity"),
+        _ => None,
+    }
+}
+
+fn encloses(scene: Rect, target: Rect) -> bool {
+    target.width > 0
+        && target.height > 0
+        && scene.contains(target.x, target.y)
+        && target.width <= scene.width - (target.x - scene.x)
+        && target.height <= scene.height - (target.y - scene.y)
+}
+
 #[derive(Debug, Copy, Clone)]
 struct PendingFollowUp {
     entry: &'static str,
     started: Instant,
     last: Instant,
-    center_taps: u8,
+    scene_taps: u8,
 }
 
 /// Evidence of one uninterrupted modal episode, including recovery lockout.
@@ -207,6 +226,8 @@ struct View<'a, D: ?Sized> {
     current_notice: Option<EpisodeNotice>,
     task_page_visible: bool,
     orphan_child: Option<&'static str>,
+    // A missed follow-up is an observation, independent of the next input result.
+    sidebar_failure: Option<(&'static str, Instant)>,
     cooldown_on_success: Option<&'static str>,
 }
 impl<D: VisionDetector + ?Sized> View<'_, D> {
@@ -360,7 +381,12 @@ impl PlannedAction {
             engine.daily_reopen_at = Some(finished_at.max(self.observed_at) + delay);
         }
         if let Some(id) = self.cooldown {
-            engine.history.insert(id, at);
+            if self.action.id == "claim_reward" && scene_entity(id).is_some() {
+                engine.sidebar_reopen_at.remove(id);
+                engine.history.insert(id, finished_at.max(self.observed_at));
+            } else {
+                engine.history.insert(id, at);
+            }
         }
         self.action
     }
@@ -373,6 +399,7 @@ pub struct AutomationEngine {
     panel: Option<Panel>,
     task_claimed: bool,
     daily_reopen_at: Option<Instant>,
+    sidebar_reopen_at: HashMap<&'static str, Instant>,
     history: HashMap<&'static str, Instant>,
     last_notice: Option<EpisodeNotice>,
     last_orphan: Option<&'static str>,
@@ -455,16 +482,27 @@ impl AutomationEngine {
             current_notice: None,
             task_page_visible: false,
             orphan_child: None,
+            sidebar_failure: None,
             cooldown_on_success: None,
         };
         // decide writes small candidate episode fields; cool-downs are never mutated here.
         let previous_panel = self.panel;
         let previous_pending = self.pending;
         let decision = self.decide(&mut v);
+        // A discovered overlay or expired follow-up invalidates the old scene even
+        // if sending input fails. Only a still-current follow-up may be retried.
+        let retry_pending = previous_pending.filter(|old| {
+            self.pending
+                .is_some_and(|next| next.entry == old.entry && next.started == old.started)
+        });
+        if let Some((entry, reopen_at)) = v.sidebar_failure {
+            self.sidebar_reopen_at.insert(entry, reopen_at);
+            tracing::info!(entry, "边栏定位未出现对应奖励弹窗，该入口退避 45 秒");
+        }
         let action = match decision {
             Err(err) => {
                 self.panel = previous_panel;
-                self.pending = previous_pending;
+                self.pending = retry_pending;
                 return Err(err);
             }
             Ok(action) => action,
@@ -483,12 +521,6 @@ impl AutomationEngine {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let serial = NEXT.fetch_add(1, Ordering::Relaxed);
         self.outstanding = Some(serial);
-        // A discovered overlay or expired follow-up invalidates the old scene even
-        // if sending input fails. Only a still-current follow-up may be retried.
-        let retry_pending = previous_pending.filter(|old| {
-            self.pending
-                .is_some_and(|next| next.entry == old.entry && next.started == old.started)
-        });
         Ok(Some(PlannedAction {
             serial,
             action,
@@ -650,17 +682,25 @@ impl AutomationEngine {
         &mut self,
         v: &mut View<'_, D>,
     ) -> Result<Option<Action>> {
-        if self.pending.is_some_and(|p| {
+        if let Some(p) = self.pending {
             let ttl = match p.entry {
                 OFFLINE_ENTRY => OFFLINE_ENTRY_WAIT,
                 JAR_ENTRY => JAR_ENTRY_WAIT,
                 _ => FOLLOW_TTL,
             };
-            v.now.saturating_duration_since(p.started) >= ttl
-                || !enabled(v.c, p.entry)
-                || (ad_entry(p.entry) && !v.c.privileges.ad_free_pass)
-        }) {
-            self.pending = None;
+            let deadline = if p.scene_taps >= MAX_SCENE_TAPS {
+                (p.started + ttl).min(p.last + CAMERA_PAN_SETTLE)
+            } else {
+                p.started + ttl
+            };
+            if !enabled(v.c, p.entry) || (ad_entry(p.entry) && !v.c.privileges.ad_free_pass) {
+                self.pending = None;
+            } else if v.now >= deadline {
+                self.pending = None;
+                if scene_entity(p.entry).is_some() {
+                    v.sidebar_failure = Some((p.entry, deadline + SIDEBAR_BACKOFF));
+                }
+            }
         }
         // These are interactive pages, not translucent HUD overlays. Never aim at a
         // toy or dismiss a feed offer based on the position of an underlying control.
@@ -701,8 +741,10 @@ impl AutomationEngine {
         let mut owner = None;
         for (marker, entry) in REWARDS {
             if v.visible(marker)? {
+                // Even a later detector error cannot turn a confirmed reward page
+                // back into the old camera scene.
+                self.pending = None;
                 if matches!(entry, "offline_reward" | "jar_fairy") {
-                    self.pending = None;
                     owner = Some((marker, entry));
                     break;
                 }
@@ -710,7 +752,6 @@ impl AutomationEngine {
                     if self.warned.insert("ambiguous_reward") {
                         tracing::warn!(marker, "多个奖励上下文同时命中，停止本帧输入");
                     }
-                    self.pending = None;
                     return Ok(None);
                 }
                 owner = Some((marker, entry));
@@ -759,7 +800,16 @@ impl AutomationEngine {
         if owner.is_none_or(|(_, entry)| entry != "jar_fairy") {
             v.observe_reward(owner.map(|(marker, _)| marker), claim.is_some());
             if let Some((marker, entry)) = owner {
-                return Ok(self.reward(v, marker, entry, claim));
+                // Observing the matching title ends the camera follow-up even if
+                // the button is still fading in or the input guard rejects the claim.
+                if v.sidebar_failure.is_some_and(|(failed, _)| failed == entry) {
+                    v.sidebar_failure = None;
+                }
+                let action = self.reward(v, marker, entry, claim);
+                if action.is_some_and(|a| a.id == "claim_reward" && a.kind == ActionKind::Click) {
+                    v.cooldown_on_success = Some(entry);
+                }
+                return Ok(action);
             }
             if let Some(hit) = claim {
                 // During an entrance animation only the owner's marker can authorize a claim.
@@ -805,7 +855,7 @@ impl AutomationEngine {
                     entry: "camera_mission",
                     started: v.now,
                     last: v.now,
-                    center_taps: 0,
+                    scene_taps: 0,
                 });
                 return Ok(self.panel_click(v, "camera_shutter", "camera_shutter", hit));
             }
@@ -856,7 +906,6 @@ impl AutomationEngine {
         if let Some(p) = self.pending {
             // Only higher-ranked reward entries can replace an active follow-up. All
             // interactive pages, modal owners and orphan buttons were tested above.
-            let sidebar = matches!(p.entry, "frog_prince" | "butterfly" | "event_snail");
             for entry in [OFFLINE_ENTRY, JAR_ENTRY] {
                 if entry == p.entry {
                     break;
@@ -865,47 +914,47 @@ impl AutomationEngine {
                     return Ok(Some(action));
                 }
             }
-            if sidebar
-                && v.now.saturating_duration_since(p.last) >= CAMERA_PAN_SETTLE
-                && p.center_taps < 3
+            let Some(entity) = scene_entity(p.entry) else {
+                return Ok(None);
+            };
+            let elapsed = v.now.saturating_duration_since(p.last);
+            if elapsed < CAMERA_PAN_SETTLE
+                || !(v.visible(p.entry)? || v.visible("collect_dishes")? || v.visible("upgrade")?)
             {
-                // Positive HUD evidence before tapping even the bounded center region.
-                if v.visible(p.entry)? || v.visible("collect_dishes")? || v.visible("upgrade")? {
-                    let entity = match p.entry {
-                        "frog_prince" => "frog_entity",
-                        "event_snail" => "snail_entity",
-                        _ => "butterfly_entity",
-                    };
-                    let center = v.region(22, 26, 56, 48);
-                    let (action_id, bounds) = if let Some(hit) = v.hit(entity)?
-                        && hit.rect.x >= center.x
-                        && hit.rect.y >= center.y
-                        && hit.rect.x.saturating_add(hit.rect.width) <= center.x + center.width
-                        && hit.rect.y.saturating_add(hit.rect.height) <= center.y + center.height
-                    {
-                        (entity, hit.rect)
-                    } else {
-                        let y = match (p.center_taps, p.entry == "butterfly") {
-                            (0, true) => 40,
-                            (1, false) => 42,
-                            (0, false) | (1, true) => 48,
-                            _ => 54,
-                        };
-                        ("event_center", v.region(46, y, 8, 6))
-                    };
-                    let action = Self::action(v, action_id, bounds, ActionKind::Click);
-                    if action.is_none() {
-                        return Ok(None);
-                    }
+                return Ok(None);
+            }
+            let Some(scene) = safe_scene(v.frame.width, v.frame.height) else {
+                return Ok(None);
+            };
+            let hit = v.hit(entity)?;
+            let target = if let Some(hit) = hit {
+                encloses(scene, hit.rect).then_some((entity, hit.rect))
+            } else if p.entry != "frog_prince" && p.scene_taps == 0 {
+                let y = if p.entry == "butterfly" { 40 } else { 48 };
+                let bounds = v.region(46, y, 8, 6);
+                encloses(scene, bounds).then_some(("event_center", bounds))
+            } else {
+                None
+            };
+            if let Some((id, bounds)) = target {
+                let action = Self::action(v, id, bounds, ActionKind::Click);
+                if action.is_some() {
                     self.pending = Some(PendingFollowUp {
                         last: v.now,
-                        center_taps: p.center_taps + 1,
+                        scene_taps: p.scene_taps + 1,
                         ..p
                     });
-                    return Ok(action);
                 }
+                return Ok(action);
             }
-            return Ok(None);
+            if p.scene_taps == 0 && elapsed < CAMERA_PAN_SETTLE * 2 {
+                // Give a settling camera one further observation window. Missing
+                // evidence, especially a missing frog, never authorizes a blind tap.
+                return Ok(None);
+            }
+            self.pending = None;
+            v.sidebar_failure = Some((p.entry, v.now + SIDEBAR_BACKOFF));
+            // Continue with unrelated HUD entries on this same frame.
         }
         for id in HUD {
             // The emerged cat and the unopened jar share screen space on client12.
@@ -952,7 +1001,7 @@ impl AutomationEngine {
                     entry: id,
                     started: v.now,
                     last: v.now,
-                    center_taps: 0,
+                    scene_taps: 0,
                 });
             }
         }
@@ -960,6 +1009,12 @@ impl AutomationEngine {
     }
     fn ready<D: ?Sized>(&self, v: &View<'_, D>, id: &'static str) -> bool {
         if id == "daily_mission" && self.daily_reopen_at.is_some_and(|at| v.now < at) {
+            return false;
+        }
+        if v.sidebar_failure
+            .is_some_and(|(failed, at)| failed == id && v.now < at)
+            || self.sidebar_reopen_at.get(id).is_some_and(|at| v.now < *at)
+        {
             return false;
         }
         self.history
@@ -1095,7 +1150,7 @@ mod tests {
     }; // Deliberately nowhere near backdrop.
     const ENTITY_HIT: Rect = Rect {
         x: 125,
-        y: 252,
+        y: 699,
         width: 37,
         height: 48,
     };
@@ -1480,38 +1535,218 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn sidebar_settle_three_progressive_taps_hud_evidence_and_ttl() -> Result<()> {
-        for id in ["frog_prince", "butterfly", "event_snail"] {
+    fn sidebar_absence_uses_no_frog_guess_or_one_other_guess_then_independent_backoff() -> Result<()>
+    {
+        for entry in ["frog_prince", "butterfly", "event_snail"] {
             let mut r = Rig::default();
             r.grant();
-            assert_eq!(r.action(0, &[id, "collect_dishes"])?.id, id);
-            assert_eq!(r.tick(899, &[id])?, None);
+            assert_eq!(r.action(0, &[entry])?.id, entry);
+            assert_eq!(r.tick(899, &[entry])?, None);
             assert_eq!(r.tick(900, &[])?, None);
-            let ys = if id == "butterfly" {
-                [40, 48, 54]
+            if entry == "frog_prince" {
+                assert_eq!(r.tick(901, &[entry, "upgrade"])?, None);
             } else {
-                [48, 42, 54]
-            };
-            for (ms, y_pct) in [901, 1801, 2701].into_iter().zip(ys) {
-                assert_eq!(r.tick(ms - 1, &[])?, None);
-                let a = r.action(ms, &["collect_dishes"])?;
-                assert_eq!(a.id, "event_center");
-                assert_eq!(
-                    a.bounds,
-                    Rect {
-                        x: 240,
-                        y: 930 * y_pct / 100,
-                        width: 41,
-                        height: 55
-                    }
-                );
-                assert_eq!(r.tick(ms + 899, &[id])?, None);
+                // Rejected fallback input consumes neither budget nor time.
+                r.rejected(900, &[entry], "event_center");
+                let guess = r.action(901, &[entry])?;
+                assert_eq!(guess.id, "event_center");
+                assert_eq!(guess.bounds.y, if entry == "butterfly" { 372 } else { 446 });
             }
-            assert_eq!(r.tick(9999, &[id, "collect_dishes"])?, None);
-            assert_eq!(r.action(10000, &["collect_dishes"])?.id, "collect_dishes");
+            let failure_ms = if entry == "frog_prince" { 1800 } else { 1801 };
+            assert_eq!(r.tick(failure_ms - 1, &[entry])?, None);
+            r.rejected(failure_ms, &[entry, "collect_dishes"], "collect_dishes");
+            assert!(r.engine.pending.is_none());
+            assert_eq!(
+                r.action(failure_ms, &[entry, "collect_dishes"])?.id,
+                "collect_dishes"
+            );
+            assert_eq!(r.tick(failure_ms + 10_000, &[entry])?, None);
+            assert_eq!(r.tick(failure_ms + 44_999, &[entry])?, None);
+            assert_eq!(r.action(failure_ms + 45_000, &[entry])?.id, entry);
         }
         Ok(())
     }
+
+    #[test]
+    fn recognized_scene_attempts_retry_after_input_rejection_and_stop_after_three() -> Result<()> {
+        for (entry, entity) in [
+            ("frog_prince", "frog_entity"),
+            ("butterfly", "butterfly_entity"),
+            ("event_snail", "snail_entity"),
+        ] {
+            let mut r = Rig::default();
+            r.grant();
+            r.action(0, &[entry])?;
+            let screen = [entry, entity];
+            r.rejected(900, &screen, entity);
+            for ms in [900, 1800, 2700] {
+                assert_eq!(r.action(ms, &screen)?.bounds, ENTITY_HIT);
+                assert_eq!(r.tick(ms + 899, &screen)?, None);
+            }
+            assert_eq!(r.action(3600, &[entry, entity, "upgrade"])?.id, "upgrade");
+            assert_eq!(r.tick(48_599, &screen)?, None);
+            assert_eq!(r.action(48_600, &screen)?.id, entry);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sidebar_ttl_and_claim_completion_have_independent_exact_deadlines() -> Result<()> {
+        for (entry, marker, other_marker) in [
+            ("frog_prince", "frog_reward_marker", "snail_reward_marker"),
+            ("butterfly", "butterfly_reward_marker", "frog_reward_marker"),
+            (
+                "event_snail",
+                "snail_reward_marker",
+                "butterfly_reward_marker",
+            ),
+        ] {
+            // A foreign title at the exact timeout may authorize its own button only.
+            for rejected in [false, true] {
+                let mut r = Rig::default();
+                r.grant();
+                r.action(0, &[entry])?;
+                assert_eq!(r.tick(9999, &[])?, None);
+                let other = [other_marker, "claim_reward"];
+                if rejected {
+                    r.rejected(10_000, &other, "claim_reward");
+                } else {
+                    assert_eq!(r.action(10_000, &other)?.id, "claim_reward");
+                }
+                assert!(r.engine.pending.is_none());
+                assert_eq!(r.tick(54_999, &[entry])?, None);
+                assert_eq!(r.action(55_000, &[entry])?.id, entry);
+            }
+            // Claim rejection cannot revive a scene tap. Cooldown starts only when
+            // a real submission succeeds, even when the popup arrived on the TTL tick.
+            let mut r = Rig::default();
+            r.grant();
+            r.action(0, &[entry])?;
+            r.rejected(10_000, &[marker, "claim_reward"], "claim_reward");
+            assert!(r.engine.pending.is_none());
+            assert_eq!(r.engine.history.get(entry), Some(&r.start));
+            assert!(!r.engine.sidebar_reopen_at.contains_key(entry));
+            let plan = r.plan(10_001, &[marker, "claim_reward"])?;
+            let finished = r.start + Duration::from_millis(10_500);
+            assert_eq!(
+                r.engine.finish_at(plan, Ok(()), finished)?.map(|a| a.id),
+                Some("claim_reward")
+            );
+            assert_eq!(r.tick(20_499, &[entry])?, None);
+            assert_eq!(r.action(20_500, &[entry])?.id, entry);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn claim_probe_error_cannot_restore_scene_after_confirmed_popup() -> Result<()> {
+        let mut r = Rig::default();
+        r.grant();
+        r.action(0, &["butterfly"])?;
+        let result = r.engine.plan(
+            &r.c,
+            &r.frame,
+            &mut Screen {
+                visible: &["butterfly_reward_marker"],
+                gated: None,
+                broken: Some("claim_reward"),
+            },
+            r.start + CAMERA_PAN_SETTLE,
+            true,
+        );
+        assert!(result.is_err());
+        assert!(r.engine.pending.is_none());
+        assert_eq!(r.action(901, &["collect_dishes"])?.id, "collect_dishes");
+        Ok(())
+    }
+
+    #[test]
+    fn reward_after_final_attempt_can_preempt_failure_while_button_fades_in() -> Result<()> {
+        let mut r = Rig::default();
+        r.grant();
+        r.action(0, &["frog_prince"])?;
+        for ms in [900, 1800, 2700] {
+            assert_eq!(
+                r.action(ms, &["frog_prince", "frog_entity"])?.id,
+                "frog_entity"
+            );
+        }
+        assert_eq!(r.tick(3600, &["frog_reward_marker", "frog_entity"])?, None);
+        assert!(r.engine.pending.is_none());
+        assert!(!r.engine.sidebar_reopen_at.contains_key("frog_prince"));
+        assert_eq!(
+            r.action(3601, &["frog_reward_marker", "claim_reward"])?.id,
+            "claim_reward"
+        );
+        assert_eq!(r.tick(13_600, &["frog_prince"])?, None);
+        assert_eq!(r.action(13_601, &["frog_prince"])?.id, "frog_prince");
+        Ok(())
+    }
+
+    #[test]
+    fn scene_body_bounds_must_fit_entirely_in_half_open_gameplay_area() -> Result<()> {
+        let scene = safe_scene(540, 955).ok_or_else(|| AppError::Config("missing scene".into()))?;
+        let corner = Rect {
+            x: scene.x + scene.width - 1,
+            y: scene.y + scene.height - 1,
+            width: 1,
+            height: 1,
+        };
+        assert!(encloses(scene, scene));
+        assert!(encloses(scene, corner));
+        for outside in [
+            Rect { width: 2, ..corner },
+            Rect {
+                height: 2,
+                ..corner
+            },
+            Rect {
+                y: scene.y - 1,
+                ..corner
+            },
+            Rect {
+                x: scene.x - 1,
+                ..corner
+            },
+            Rect {
+                width: u32::MAX,
+                ..corner
+            },
+            Rect {
+                height: 0,
+                ..corner
+            },
+        ] {
+            assert!(!encloses(scene, outside));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn late_confirmed_reward_clears_only_its_own_backoff_on_success() -> Result<()> {
+        let mut r = Rig::default();
+        r.grant();
+        r.action(0, &["frog_prince"])?;
+        assert_eq!(
+            r.action(10_000, &["butterfly", "frog_prince"])?.id,
+            "butterfly"
+        );
+        assert_eq!(r.tick(20_000, &[])?, None);
+        let popup = ["frog_reward_marker", "claim_reward"];
+        r.rejected(21_000, &popup, "claim_reward");
+        assert_eq!(r.tick(21_001, &["frog_prince"])?, None);
+        assert_eq!(r.action(22_000, &popup)?.id, "claim_reward");
+        assert_eq!(r.tick(31_999, &["frog_prince", "butterfly"])?, None);
+        assert_eq!(
+            r.action(32_000, &["frog_prince", "butterfly"])?.id,
+            "frog_prince"
+        );
+        r.engine.reset_context();
+        assert_eq!(r.tick(64_999, &["butterfly"])?, None);
+        assert_eq!(r.action(65_000, &["butterfly"])?.id, "butterfly");
+        Ok(())
+    }
+
     #[test]
     fn reward_claim_requires_pass_and_matching_enabled_event() -> Result<()> {
         for (marker, entry) in REWARDS.into_iter().filter(|(_, e)| *e != "jar_fairy") {
@@ -1879,7 +2114,7 @@ mod tests {
         assert!(
             r.engine
                 .pending
-                .is_some_and(|p| p.entry == OFFLINE_ENTRY && p.center_taps == 0)
+                .is_some_and(|p| p.entry == OFFLINE_ENTRY && p.scene_taps == 0)
         );
         let panel = [
             "offline_reward_marker",
