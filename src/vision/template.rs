@@ -64,6 +64,14 @@ const REQUIRED: &[&str] = &[
     "cat_feed_x2",
     "cat_feed_normal",
     "cat_play_marker",
+    "invite_popup_marker",
+    "cat_gift_entry",
+    "cat_play_entry",
+    "cat_gift_select_marker",
+    "cat_gift_claim_marker",
+    "cat_gift_claim_all",
+    "cat_gift_done_marker",
+    "cat_play_drag_marker",
     "event_popup_marker",
 ];
 const MISS_CACHE_BYTES: usize = 8 * 1024 * 1024;
@@ -229,8 +237,10 @@ fn mandatory_ad(id: &str) -> bool {
             | "event_snail"
             | "butterfly"
             | "jar_fairy_entry"
+            | "jar_claim_reward"
             | "offline_reward_entry"
             | "offline_reward"
+            | "cat_gift_claim_all"
             | "cat_feed_x2"
             | "claim_reward"
     )
@@ -502,6 +512,9 @@ impl TemplateCache {
     /// Highest accepted full-resolution ZNCC, after per-ID geometry and color gates.
     pub fn detect_scored(&self, id: &str, frame: &FrameBuffer) -> Option<(Rect, f64)> {
         if self.size != Some((frame.width, frame.height)) || !frame.valid() {
+            return None;
+        }
+        if id == "cat_gift_done_marker" && !super::gift_card_visible(frame) {
             return None;
         }
         let e = self.entries.get(id)?;

@@ -24,7 +24,7 @@
 
 ## 定位实体与邮箱
 
-`frog_entity`、`snail_entity`、`butterfly_entity` 不是左侧导航图标：它们只在相应事件的短暂跟进期间于游戏画布中央（横向 22%–78%，纵向 26%–74%）搜索。青蛙和蜗牛的主图含上方气泡与身体，另有身体变体。`click_bottom_box = { width, height }` 以基准像素指定匹配框底边居中的身体点击范围，随命中比例缩放；气泡和空隙只用于识别，不作为落点。蝴蝶裁片只取黄色翼形而不是泛光。
+`frog_entity`、`snail_entity`、`butterfly_entity` 不是左侧导航图标：它们只在相应事件的短暂跟进期间于游戏画布中央（FullNormalized x: 14%–86%, y: 16%–82%）搜索。青蛙和蜗牛的主图含上方气泡与身体，另有身体变体。`click_bottom_box = { width, height }` 以基准像素指定匹配框底边居中的身体点击范围，随命中比例缩放；气泡和空隙只用于识别，不作为落点。蝴蝶裁片只取黄色翼形而不是泛光。
 
 `mail_marker` 匹配固定「已领取邮件」页签，而非邮件内容。联机 `535×953` 画布的一键领取在旧按钮阈值下会漏检，因此单独校准了 `mail_claim_all`；不扩展到全屏，也不移除颜色门控与邮箱页签前置检查。空邮箱测试使用已知真实页签保留、去除邮件列表和按钮的受控变体，与实拍多封邮件场景分别验证。
 
@@ -54,7 +54,7 @@ cargo test --release --lib vision::tests::bench_missing_720p -- --exact --ignore
 
 实际得分、插值对照和离线复测命令见 `docs/reward-calibration.md`。
 
-离线入口 `offline_reward_entry` 取底部中央金币堆与倾斜木牌的固定局部，不包含变化的金额。它与离线奖励弹窗 `offline_reward_marker` 是不同目标，都受离线事件开关与免广权益约束。`cat_play_marker` 同时识别选玩具和「请按箭头方向拖动玩具」粉色提示条，二者均等待用户手动操作。
+离线入口 `offline_reward_entry` 取底部中央金币堆与倾斜木牌的固定局部，不包含变化的金额。它与离线奖励弹窗 `offline_reward_marker` 是不同目标，都受离线事件开关与免广权益约束。`cat_play_marker` 识别选玩具提示，`cat_play_drag_marker` 识别拖动提示。右侧送礼入口匹配白色省略号气泡，点击框下移至猫头像。礼物结算需同时看见票券提示和蓝色礼物卡片。
 
 ## 福罐入口与成就页签
 

@@ -38,10 +38,14 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
     cache.validate_complete()?;
     assert_eq!(
         catalog.templates.len(),
-        42,
-        "stock manifest must ship all 42 IDs"
+        50,
+        "stock manifest must ship all 50 IDs"
     );
-    for id in ["offline_reward_entry", "jar_fairy_entry"] {
+    for id in [
+        "offline_reward_entry",
+        "jar_fairy_entry",
+        "cat_gift_claim_all",
+    ] {
         assert!(
             cache.requires_ad_free(id),
             "{id} must require ad-free entitlement"
@@ -100,6 +104,7 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
 #[test]
 fn a_custom_manifest_cannot_remove_the_jar_gate_or_omit_the_required_entry() -> Result<()> {
     const JAR: &str = "jar_fairy_entry";
+    const CLAIM: &str = "jar_claim_reward";
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut cfg = AppConfig::load(&root.join("config.example.toml"))?.templates;
     let stock = root.join("assets/templates");
@@ -114,16 +119,23 @@ fn a_custom_manifest_cannot_remove_the_jar_gate_or_omit_the_required_entry() -> 
         .position(|entry| entry.get("id").and_then(toml::Value::as_str) == Some(JAR))
         .ok_or_else(|| AppError::Config("missing stock jar entry".into()))?;
     entries[index]["requires_ad_free"] = false.into();
+    let claim = entries
+        .iter_mut()
+        .find(|entry| entry.get("id").and_then(toml::Value::as_str) == Some(CLAIM))
+        .ok_or_else(|| AppError::Config("missing stock jar claim button".into()))?;
+    claim["requires_ad_free"] = false.into();
     let tmp = tempfile::tempdir()?;
     cfg.manifest_path = tmp.path().join("custom.toml");
     cfg.override_dir = stock;
     fs::write(&cfg.manifest_path, toml::to_string(&manifest)?)?;
     let cache = TemplateCache::load(&cfg)?;
     cache.validate_complete()?;
-    assert!(
-        cache.requires_ad_free(JAR),
-        "custom setting removed the hard entitlement gate"
-    );
+    for id in [JAR, CLAIM] {
+        assert!(
+            cache.requires_ad_free(id),
+            "custom setting removed the hard entitlement gate for {id}"
+        );
+    }
 
     // Rename just the ID, preserving every PNG and permission. A failure must
     // report this missing required ID even though the same image still loads.

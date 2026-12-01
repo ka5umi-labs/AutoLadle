@@ -13,6 +13,7 @@ use crate::{
     error::{AppError, Result},
     vision::{
         FrameBuffer,
+        cat_play::{Axis, gesture},
         roi::{Rect, first_dish_slot, safe_scene},
     },
 };
@@ -45,6 +46,9 @@ pub enum ActionKind {
     ClickBackdrop,
     /// A single press, released by a fresh visual observation or a safety guard.
     HoldUntilGone,
+    DragOscillate {
+        axis: Axis,
+    },
     /// Executor must recheck cancellation, hit testing and the target between taps.
     Burst(u8),
     /// One move to the first dish slot. Recheck the queue every four taps, at most 16 taps.
@@ -80,7 +84,7 @@ const JAR_ENTRY: &str = "jar_fairy_entry";
 const JAR_ENTRY_WAIT: Duration = Duration::from_millis(2500);
 const TASK_REOPEN: Duration = Duration::from_secs(10);
 const EMPTY_TASK_REOPEN: Duration = Duration::from_secs(60);
-const HUD: [&str; 14] = [
+const HUD: [&str; 16] = [
     OFFLINE_ENTRY,
     JAR_ENTRY,
     "hot_air_balloon",
@@ -90,6 +94,8 @@ const HUD: [&str; 14] = [
     "event_snail",
     "double_reward",
     "recipe_bubble",
+    "cat_gift_entry",
+    "cat_play_entry",
     "daily_mission",
     "mail_banner",
     "recipe_book",
@@ -128,6 +134,8 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
         "jar_fairy" | JAR_ENTRY => f.auto_random_events && e.jar_fairy,
         "double_reward" => f.auto_random_events && e.double_reward,
         "offline_reward" | OFFLINE_ENTRY => f.auto_random_events && e.offline_reward,
+        "cat_gift_entry" => f.auto_random_events && e.cat_gift,
+        "cat_play_entry" => f.auto_random_events && e.cat_play,
         "camera_mission" => f.auto_random_events && e.camera_mission,
         "recipe_bubble" => f.auto_random_events && e.recipe_bubble,
         "daily_mission" => f.auto_daily_tasks && (c.tasks.daily_mission || c.tasks.achievement),
@@ -153,7 +161,12 @@ fn needs_follow(id: &str) -> bool {
     ad_entry(id)
         || matches!(
             id,
-            "camera_mission" | "daily_mission" | "mail_banner" | "recipe_book"
+            "cat_gift_entry"
+                | "cat_play_entry"
+                | "camera_mission"
+                | "daily_mission"
+                | "mail_banner"
+                | "recipe_book"
         )
 }
 
@@ -245,10 +258,7 @@ impl<D: VisionDetector + ?Sized> View<'_, D> {
     }
     fn observe_play(&mut self) {
         if !matches!(self.previous_notice, Some(EpisodeNotice::Play)) {
-            self.notice(
-                "cat_play_marker",
-                "检测到猫咪玩耍互动界面，请手动完成或按 F10 截取拖动指引图以待后续适配",
-            );
+            self.notice("cat_play_marker", "猫咪玩耍自动操作已关闭，请手动完成");
         }
         self.current_notice = Some(EpisodeNotice::Play);
     }
@@ -353,7 +363,7 @@ impl PlannedAction {
     fn commit(self, engine: &mut AutomationEngine, finished_at: Instant) -> Action {
         let at = if matches!(
             self.action.kind,
-            ActionKind::HoldUntilGone | ActionKind::RapidTap
+            ActionKind::HoldUntilGone | ActionKind::DragOscillate { .. } | ActionKind::RapidTap
         ) {
             finished_at.max(self.observed_at)
         } else {
@@ -363,7 +373,10 @@ impl PlannedAction {
         engine.pending = self.pending;
         engine.panel = self.panel;
         if let Some(p) = &mut engine.panel {
-            if self.action.kind == ActionKind::HoldUntilGone {
+            if matches!(
+                self.action.kind,
+                ActionKind::HoldUntilGone | ActionKind::DragOscillate { .. }
+            ) {
                 p.last = Some(at);
             }
             if p.closes == 3 && previous_panel.is_none_or(|old| old.id != p.id || old.closes < 3) {
@@ -686,6 +699,7 @@ impl AutomationEngine {
             let ttl = match p.entry {
                 OFFLINE_ENTRY => OFFLINE_ENTRY_WAIT,
                 JAR_ENTRY => JAR_ENTRY_WAIT,
+                "cat_gift_entry" | "cat_play_entry" => Duration::from_secs(4),
                 _ => FOLLOW_TTL,
             };
             let deadline = if p.scene_taps >= MAX_SCENE_TAPS {
@@ -704,20 +718,76 @@ impl AutomationEngine {
         }
         // These are interactive pages, not translucent HUD overlays. Never aim at a
         // toy or dismiss a feed offer based on the position of an underlying control.
-        if v.visible("cat_play_marker")? {
-            self.pending = None;
-            self.panel = None;
-            v.observe_play();
-            return Ok(None);
+        for marker in ["cat_play_marker", "cat_play_drag_marker"] {
+            if v.visible(marker)? {
+                self.pending = None;
+                if !enabled(v.c, "cat_play_entry") {
+                    v.observe_play();
+                    return Ok(None);
+                }
+                v.current_notice = Some(EpisodeNotice::Play);
+                let p = self.open_panel(marker, v.now);
+                if p.actions >= 3 || p.exhausted(v.now) || !p.settled(v.now, PANEL_SETTLE) {
+                    return Ok(None);
+                }
+                if marker == "cat_play_marker" {
+                    return Ok(self.panel_region(
+                        v,
+                        marker,
+                        "cat_play_toy",
+                        v.region(48, 60, 3, 2),
+                    ));
+                }
+                if v.now.saturating_duration_since(p.started) >= Duration::from_secs(15) {
+                    return Ok(None);
+                }
+                let Some(g) = gesture(v.frame) else {
+                    return Ok(None);
+                };
+                p.actions += 1;
+                p.last = Some(v.now);
+                return Ok(Some(Action {
+                    id: marker,
+                    x: g.grab.0,
+                    y: g.grab.1,
+                    bounds: g.bounds,
+                    kind: ActionKind::DragOscillate { axis: g.axis },
+                    hold_ms: None,
+                }));
+            }
         }
         if v.visible("cat_feed_marker")? {
             return self.feed(v);
         }
-        // A manual toy selection can replace the pink banner with an unlabelled
-        // drag instruction. Its disappearance is NOT positive evidence of a HUD.
-        // An observed feed page (above), or an explicit reset, ends the handoff.
         if matches!(v.previous_notice, Some(EpisodeNotice::Play)) {
             v.observe_play();
+            return Ok(None);
+        }
+        for marker in [
+            "cat_gift_done_marker",
+            "cat_gift_claim_marker",
+            "cat_gift_select_marker",
+        ] {
+            if v.visible(marker)? {
+                self.pending = None;
+                return self.gift(v, marker);
+            }
+        }
+        // The toast can disappear before the gift card. A bare animation card
+        // never authorizes HUD actions, even after the entry timeout.
+        let done = self.panel.filter(|p| p.id == "cat_gift_done_marker");
+        if done.is_some_and(|p| {
+            v.now.saturating_duration_since(p.started) < Duration::from_millis(1800)
+        }) {
+            return Ok(None);
+        }
+        if crate::vision::gift_card_visible(v.frame) {
+            return Ok(done.and_then(|p| self.dismiss(v, p.id, None)));
+        }
+        if self
+            .pending
+            .is_some_and(|p| matches!(p.entry, "cat_gift_entry" | "cat_play_entry"))
+        {
             return Ok(None);
         }
         if v.visible("ad_marker")? {
@@ -764,12 +834,10 @@ impl AutomationEngine {
         }
         if let Some((marker, "jar_fairy")) = owner {
             self.pending = None;
-            let button = match claim {
-                Some(hit) => Some(("claim_reward", hit)),
-                None => v
-                    .hit("jar_claim_reward")?
-                    .map(|hit| ("jar_claim_reward", hit)),
-            };
+            let button = v
+                .hit("jar_claim_reward")?
+                .map(|hit| ("jar_claim_reward", hit))
+                .or_else(|| claim.map(|hit| ("claim_reward", hit)));
             v.observe_reward(Some(marker), button.is_some());
             if let Some((id, hit)) = button
                 && enabled(v.c, "jar_fairy")
@@ -787,7 +855,12 @@ impl AutomationEngine {
                 }
             }
         }
-        for marker in ["store_marker", "settings_marker", "event_popup_marker"] {
+        for marker in [
+            "store_marker",
+            "settings_marker",
+            "event_popup_marker",
+            "invite_popup_marker",
+        ] {
             if v.visible(marker)? {
                 self.pending = None;
                 return Ok(if v.c.features.auto_popup_recovery {
@@ -875,6 +948,7 @@ impl AutomationEngine {
         // children only on the fall-through path, never twice on a recognized panel.
         // A lingering button is evidence *against* a HUD tap, not permission to claim.
         for (child, owners) in [
+            ("cat_gift_claim_all", "cat_gift_claim_marker"),
             ("recipe_upgrade_btn", "recipe_marker"),
             ("task_claim", "task_marker / achievement_marker"),
             ("mail_claim_all", "mail_marker"),
@@ -983,6 +1057,20 @@ impl AutomationEngine {
         if !self.gate(v.c, id, hit.requires_ad_free) {
             return Ok(None);
         }
+        if matches!(id, "hot_air_balloon" | "recipe_bubble")
+            && !safe_scene(v.frame.width, v.frame.height).is_some_and(|scene| {
+                encloses(
+                    Rect {
+                        y: 0,
+                        height: v.frame.height,
+                        ..scene
+                    },
+                    hit.rect,
+                )
+            })
+        {
+            return Ok(None);
+        }
         let (kind, bounds) = match id {
             "collect_dishes" => {
                 let Some(slot) = first_dish_slot(v.frame.width, v.frame.height) else {
@@ -1048,6 +1136,54 @@ impl AutomationEngine {
             }
         }
         self.dismiss(v, panel, None)
+    }
+    fn panel_region<D: ?Sized>(
+        &mut self,
+        v: &View<'_, D>,
+        panel: &'static str,
+        id: &'static str,
+        rect: Rect,
+    ) -> Option<Action> {
+        self.panel_click(
+            v,
+            panel,
+            id,
+            Detection {
+                rect,
+                requires_ad_free: false,
+            },
+        )
+    }
+    fn gift<D: VisionDetector + ?Sized>(
+        &mut self,
+        v: &mut View<'_, D>,
+        marker: &'static str,
+    ) -> Result<Option<Action>> {
+        let p = self.open_panel(marker, v.now);
+        let age = v.now.saturating_duration_since(p.started);
+        if marker == "cat_gift_done_marker" && age < Duration::from_millis(1800) {
+            return Ok(None);
+        }
+        if !enabled(v.c, "cat_gift_entry") {
+            return Ok(self.dismiss(v, marker, None));
+        }
+        if marker == "cat_gift_select_marker" && p.actions < 3 && !p.exhausted(v.now) {
+            return Ok(self.panel_region(v, marker, "cat_gift_box", v.region(48, 58, 4, 2)));
+        }
+        if marker == "cat_gift_claim_marker" && v.c.privileges.ad_free_pass && p.closes == 0 {
+            if !p.settled(v.now, CLAIM_SETTLE) {
+                return Ok(None);
+            }
+            if p.actions < 3 && !p.exhausted(v.now) {
+                if let Some(hit) = v.hit("cat_gift_claim_all")? {
+                    return Ok(self.panel_click(v, marker, "cat_gift_claim_all", hit));
+                }
+                if age < CLAIM_SETTLE {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(self.dismiss(v, marker, None))
     }
     fn feed<D: VisionDetector + ?Sized>(&mut self, v: &mut View<'_, D>) -> Result<Option<Action>> {
         const PANEL: &str = "cat_feed_marker";
@@ -1457,6 +1593,7 @@ mod tests {
                 ("camera_preview", Some("camera_preview")),
             ] {
                 let mut r = Rig::default();
+                r.c.random_events.cat_play = false;
                 r.grant();
                 let out = r.tick(0, &[barrier, marker, "claim_reward", "upgrade"])?;
                 assert_eq!(out.map(|a| a.id), action, "{barrier} / {marker}");
@@ -1808,6 +1945,7 @@ mod tests {
     #[test]
     fn cat_pages_are_exclusive_and_never_substitute_an_ad_for_free_food() -> Result<()> {
         let mut r = Rig::default();
+        r.c.random_events.cat_play = false;
         let feed = [
             "cat_feed_marker",
             "cat_feed_x2",
@@ -1849,8 +1987,49 @@ mod tests {
     }
 
     #[test]
+    fn floating_targets_require_the_whole_action_box_inside_both_rails() -> Result<()> {
+        struct Floating(&'static str, Rect);
+        impl VisionDetector for Floating {
+            fn detect(&mut self, _: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
+                Ok((self.0 == id).then_some(Detection {
+                    rect: self.1,
+                    requires_ad_free: false,
+                }))
+            }
+        }
+        for id in ["hot_air_balloon", "recipe_bubble"] {
+            let mut r = Rig::default();
+            // At width 522 the complete allowed interval is [74,448).
+            for (x, ok) in [
+                (14, false),
+                (73, false),
+                (74, true),
+                (428, true),
+                (429, false),
+                (480, false),
+            ] {
+                let rect = Rect {
+                    x,
+                    y: 55,
+                    width: 20,
+                    height: 10,
+                };
+                let action = AutomationEngine::new().step(
+                    &r.c,
+                    &r.frame,
+                    &mut Floating(id, rect),
+                    &mut r.inputs,
+                    r.start,
+                )?;
+                assert_eq!(action.map(|a| a.bounds), ok.then_some(rect), "{id} at {x}");
+            }
+        }
+        Ok(())
+    }
+    #[test]
     fn missing_toy_banner_does_not_authorize_unknown_drag_screen() -> Result<()> {
         let mut r = Rig::default();
+        r.c.random_events.cat_play = false;
         r.grant();
         assert_eq!(r.tick(0, &["cat_play_marker", "upgrade"])?, None);
         assert_eq!(
@@ -1935,6 +2114,7 @@ mod tests {
     #[test]
     fn episode_notices_include_canvas_and_rearm_only_after_leaving() -> Result<()> {
         let mut r = Rig::default();
+        r.c.random_events.cat_play = false;
         r.grant();
         let mut d = Notices {
             ids: &[],
@@ -2298,6 +2478,7 @@ mod tests {
             "ad_marker",
         ] {
             let mut r = Rig::default();
+            r.c.random_events.cat_play = false;
             r.grant();
             assert_eq!(r.action(0, &["butterfly"])?.id, "butterfly");
             assert_eq!(

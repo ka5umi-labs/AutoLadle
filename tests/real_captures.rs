@@ -6,7 +6,7 @@ use autoladle::{
         Action, ActionExecutor, ActionKind, AutomationEngine, Detection, VisionDetector,
     },
     error::{AppError, Result},
-    vision::{FrameBuffer, roi::Rect, template::TemplateCache},
+    vision::{FrameBuffer, cat_play::Axis, roi::Rect, template::TemplateCache},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -63,6 +63,18 @@ const SESSION_FROG: &[(u8, &str)] = &[
     (FROG_LOWER_PAN, "client-1796042778680660400.png"),
     (55, "client-1796042781459377300.png"),
 ];
+const ROUND_TEN: &[(u8, &str)] = &[
+    (56, "client-1796045233911696100.png"),
+    (57, "client-1796046112397097800.png"),
+    (58, "client-1796046135258357700.png"),
+    (59, "client-1796046141480092600.png"),
+    (60, "client-1796046151458207500.png"),
+    (61, "client-1796046215865746300.png"),
+    (62, "client-1796046218496417400.png"),
+    (63, "client-1796046223697893400.png"),
+    (64, "client-1796046226482916900.png"),
+    (65, "client-1796046240998193600.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -82,6 +94,7 @@ fn filename(n: u8) -> String {
         .chain(SESSION_540)
         .chain(SESSION_JAR_TASK)
         .chain(SESSION_FROG)
+        .chain(ROUND_TEN)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -113,7 +126,7 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         .filter(|n| *n != 27)
         .chain(OPTIONAL.iter().map(|&(n, _)| n))
         .collect();
-    for session in [SESSION_540, SESSION_JAR_TASK, SESSION_FROG] {
+    for session in [SESSION_540, SESSION_JAR_TASK, SESSION_FROG, ROUND_TEN] {
         let mut present = false;
         for (_, name) in session {
             present |= dir.join(name).try_exists()?;
@@ -227,7 +240,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 42);
+    assert_eq!(annotated.len(), 50);
     Ok(())
 }
 
@@ -251,13 +264,16 @@ const LABELS: &[Label] = &[
     // The facility persists in frames 46..50; white rays obscure its arrow in all five.
     label(
         "upgrade",
-        &[2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540, 52, 53, 54, 55],
+        &[
+            2, 3, 4, 5, 6, 7, 9, 12, 28, HUD_540, 52, 53, 54, 55, 56, 58, 60,
+        ],
         (56, 802, 82, 837),
     ),
     label(
         "collect_dishes",
         &[
-            2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 46, 47, 48, 49, 50, 52, 53, 54, 55,
+            2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 46, 47, 48, 49, 50, 52, 53, 54, 55, 56, 58,
+            59, 60,
         ],
         (10, 965, 510, 985),
     ),
@@ -283,12 +299,12 @@ const LABELS: &[Label] = &[
     label("frog_entity", &[7, 52, 53, 54, 55], (255, 499, 268, 522)),
     label("snail_entity", &[28], (252, 493, 272, 524)),
     label("butterfly_entity", &[28], (245, 430, 258, 441)),
-    label("jar_fairy", &[12], (86, 439, 466, 704)),
+    label("jar_fairy", &[12, 56], (86, 439, 466, 704)),
     label("hot_air_balloon", &[12], (61, 57, 450, 361)),
     label("recipe_bubble", &[5, 9, 13], (18, 269, 502, 872)),
     label(
         "claim_reward",
-        &[8, 10, 11, 12, 29, SNAIL, BUTTERFLY],
+        &[8, 10, 11, 12, 56, 29, SNAIL, BUTTERFLY],
         (185, 544, 367, 701),
     ),
     label("camera_shutter", &[24], (209, 752, 309, 847)),
@@ -316,11 +332,11 @@ const LABELS: &[Label] = &[
     label("snail_reward_marker", &[29, SNAIL], (177, 440, 347, 506)),
     label(
         "jar_fairy_entry",
-        &[3, 12, 46, 47, 48, 49, 50],
+        &[3, 12, 46, 47, 48, 49, 50, 56],
         (256, 828, 331, 907),
     ),
-    label("jar_reward_marker", &[12], (176, 596, 412, 650)),
-    label("jar_claim_reward", &[12], (226, 641, 362, 697)),
+    label("jar_reward_marker", &[12, 56], (176, 596, 412, 650)),
+    label("jar_claim_reward", &[12, 56], (226, 641, 362, 697)),
     label(
         "cat_feed_marker",
         &[FEED, FEED_START, FEED_NEXT, FEED_DONE],
@@ -336,11 +352,27 @@ const LABELS: &[Label] = &[
         &[FEED, FEED_START, FEED_NEXT],
         (283, 716, 392, 769),
     ),
+    label("cat_play_marker", &[PLAY], (120, 678, 416, 718)),
     label(
-        "cat_play_marker",
-        &[PLAY, DRAG_FIRST, 37, 38, 39, 40, 41],
-        (120, 678, 416, 718),
+        "cat_play_drag_marker",
+        &[DRAG_FIRST, 37, 38, 39, 40, 41, 65],
+        (181, 678, 360, 721),
     ),
+    label(
+        "cat_gift_entry",
+        &[2, 3, 4, 5, 58, 59, 60],
+        (475, 502, 526, 553),
+    ),
+    label(
+        "cat_play_entry",
+        &[2, 3, 4, 5, 6, 7, 9, 28, 58, 59, 60],
+        (461, 577, 520, 633),
+    ),
+    label("invite_popup_marker", &[57], (182, 168, 357, 222)),
+    label("cat_gift_select_marker", &[62], (205, 666, 336, 709)),
+    label("cat_gift_claim_marker", &[63], (160, 666, 381, 709)),
+    label("cat_gift_claim_all", &[63], (194, 714, 346, 775)),
+    label("cat_gift_done_marker", &[64], (179, 211, 365, 249)),
     label("share_success", &[26], (63, 482, 458, 545)),
 ];
 
@@ -389,7 +421,7 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
 // Recognition still has to find a real price coin, even though dispatch targets slot one.
 fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
     let (first, pitch, height) = match n {
-        HUD_540..=50 | FROG_EDGE..=55 => (27, 64, 1010),
+        HUD_540..=50 | FROG_EDGE..=60 => (27, 64, 1010),
         1..=10 => (29, 62, 981),
         _ => (26, 62, 985),
     };
@@ -405,9 +437,11 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
 // Exact rectangles of the pictured controls, in the original uncropped client.
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
+        (56, "claim_reward" | "jar_claim_reward") => (235, 656, 370, 715),
+        (56, "jar_fairy_entry") => (270, 880, 326, 920),
         (HUD_540, "offline_reward_entry") => (220, 851, 311, 929),
-        (HUD_540..=50 | FROG_EDGE..=55, "collect_dishes") => (13, 991, 525, 1010),
-        (HUD_540 | FROG_EDGE..=55, "upgrade") => (57, 829, 84, 857),
+        (HUD_540..=50 | FROG_EDGE..=60, "collect_dishes") => (13, 991, 525, 1010),
+        (HUD_540 | FROG_EDGE..=60, "upgrade") => (57, 829, 84, 857),
         (HUD_540..=50, "daily_mission") => (480, 174, 519, 208),
         (HUD_540 | FROG_EDGE..=55, "recipe_book") => (398, 849, 450, 901),
         (FIRST_JAR_FLASH..=50, "jar_fairy_entry") => (261, 850, 338, 930),
@@ -563,6 +597,40 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                         l.id
                     ))
                 })?;
+                if matches!(
+                    l.id,
+                    "cat_gift_entry"
+                        | "cat_play_entry"
+                        | "cat_gift_claim_all"
+                        | "recipe_bubble"
+                        | "hot_air_balloon"
+                ) {
+                    let (x1, y1) = original_point(action.x, action.y, frame, original);
+                    let (x2, y2) = original_point(
+                        action.x + action.width - 1,
+                        action.y + action.height - 1,
+                        frame,
+                        original,
+                    );
+                    let core = match l.id {
+                        "cat_gift_entry" if n >= 58 => (478, 545, 517, 585),
+                        "cat_gift_entry" => (462, 530, 503, 570),
+                        "cat_play_entry" => bounds,
+                        "cat_gift_claim_all" => (192, 714, 348, 773),
+                        _ => (0, 0, original.width, original.height + TOP),
+                    };
+                    if !(inside(core, x1, y1) && inside(core, x2, y2))
+                        || (matches!(l.id, "recipe_bubble" | "hot_air_balloon")
+                            && (100 * action.x < 14 * frame.width
+                                || 100 * (action.x + action.width) > 86 * frame.width))
+                    {
+                        mistakes.push(format!(
+                            "{} @ {pct}% / {}: action ({x1},{y1})..({x2},{y2}) outside safe area",
+                            filename(n),
+                            l.id
+                        ));
+                    }
+                }
                 if matches!(l.id, "frog_entity" | "snail_entity" | "butterfly_entity")
                     && !(inside_safe_scene(frame, r) && inside_safe_scene(frame, action))
                 {
@@ -732,6 +800,8 @@ fn isolated() -> AppConfig {
     c.tasks.achievement = false;
     c.tasks.daily_mission = false;
     c.tasks.mail_or_gift = false;
+    c.random_events.cat_play = false;
+    c.random_events.cat_gift = false;
     c.random_events.hot_air_balloon = false;
     c.random_events.camera_mission = false;
     c.random_events.recipe_bubble = false;
@@ -1513,6 +1583,7 @@ fn real_drag_sequence_stays_manual_and_transitions_to_feeding() -> Result<()> {
         flow.c = AppConfig::default();
         flow.c.privileges.ad_free_pass = pass;
         flow.c.features.auto_random_events = true;
+        flow.c.random_events.cat_play = false;
         flow.c.random_events.cat_feed = true;
         for n in DRAG_FIRST..FEED_START {
             flow.idle(n, u64::from(n - DRAG_FIRST) * 500)?;
@@ -1561,6 +1632,7 @@ fn reported_live_pages_route_to_the_correct_control_at_each_scale() -> Result<()
                 c.features.auto_random_events = true;
                 c.features.auto_daily_tasks = true;
                 c.tasks.mail_or_gift = true;
+                c.random_events.cat_play = false;
                 c.random_events.cat_feed = event_on;
                 c.random_events.event_snail = event_on;
                 c.random_events.butterfly = event_on;
@@ -1995,6 +2067,7 @@ fn manual_play_transitions_to_safe_feeding_without_reset() -> Result<()> {
     corpus.cache.prepare(feed.width, feed.height)?;
     let mut c = AppConfig::default();
     c.features.auto_random_events = true;
+    c.random_events.cat_play = false;
     c.random_events.cat_feed = true;
     for pass in [false, true] {
         c.privileges.ad_free_pass = pass;
@@ -2019,6 +2092,147 @@ fn manual_play_transitions_to_safe_feeding_without_reset() -> Result<()> {
                     "cat_feed_normal"
                 }
             )
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn invite_and_gift_modal_replays() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    if !corpus.frames.contains_key(&60) {
+        return Ok(());
+    }
+    let mut invite = Flow::new(&mut corpus);
+    invite.backdrop(57, 0)?;
+    invite.c.features.auto_popup_recovery = false;
+    invite.idle(57, 2000)?;
+    for pass in [false, true] {
+        let mut flow = Flow::new(&mut corpus);
+        flow.c.features.auto_random_events = true;
+        flow.c.random_events.cat_gift = true;
+        flow.c.privileges.ad_free_pass = pass;
+        let entry = flow.action(60, 0)?;
+        assert_eq!(entry.id, "cat_gift_entry");
+        assert!(inside((478, 545, 517, 585), entry.x, entry.y + TOP));
+        flow.idle(61, 500)?;
+        flow.idle(61, 3900)?;
+        let choice = flow.click(62, 3950, "cat_gift_box")?;
+        assert!(inside((248, 592, 291, 646), choice.x, choice.y + TOP));
+        if pass {
+            flow.click(63, 4400, "cat_gift_claim_all")?;
+            flow.idle(64, 4600)?;
+            flow.idle(64, 6399)?;
+            flow.backdrop(64, 6400)?;
+        } else {
+            flow.backdrop(63, 4400)?;
+        }
+    }
+    let mut stuck = Flow::new(&mut corpus);
+    stuck.c.features.auto_random_events = true;
+    stuck.c.random_events.cat_gift = true;
+    stuck.c.privileges.ad_free_pass = true;
+    for ms in [0, 1500, 3000] {
+        stuck.click(63, ms, "cat_gift_claim_all")?;
+    }
+    stuck.backdrop(63, 4500)?;
+    // The success text fades on the same fixed card, or the game dismisses it.
+    for next in [61, 60] {
+        let mut done = Flow::new(&mut corpus);
+        done.idle(64, 0)?;
+        done.idle(next, 1400)?;
+        if next == 61 {
+            done.backdrop(next, 1800)?;
+        } else {
+            done.idle(next, 1800)?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ball_entry_select_drag_and_feed_replay() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    if ![PLAY, FEED, 60, 65]
+        .iter()
+        .all(|id| corpus.frames.contains_key(id))
+    {
+        return Ok(());
+    }
+    for pass in [false, true] {
+        let mut f = Flow::new(&mut corpus);
+        f.c.features.auto_random_events = true;
+        f.c.random_events.cat_play = true;
+        f.c.random_events.cat_feed = true;
+        f.c.privileges.ad_free_pass = pass;
+        f.click(60, 0, "cat_play_entry")?;
+        let toy = f.click(PLAY, 400, "cat_play_toy")?;
+        assert!(inside((245, 612, 295, 655), toy.x, toy.y + TOP));
+        let drag = f.action(65, 800)?;
+        assert_eq!(
+            drag.kind,
+            ActionKind::DragOscillate {
+                axis: Axis::Horizontal
+            }
+        );
+        assert!(inside((233, 436, 295, 497), drag.x, drag.y + TOP));
+        assert!(
+            drag.bounds.x >= 96
+                && drag.bounds.x + drag.bounds.width <= 444
+                && drag.bounds.y + TOP >= 324
+                && drag.bounds.y + TOP + drag.bounds.height <= 675
+        );
+        f.click(
+            FEED,
+            2200,
+            if pass {
+                "cat_feed_x2"
+            } else {
+                "cat_feed_normal"
+            },
+        )?;
+        f.engine.reset_context();
+        f.c.random_events.cat_play = false;
+        f.idle(60, 20000)?;
+        f.idle(PLAY, 20100)?;
+        f.idle(65, 20200)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn emerged_jar_claims_once_at_all_five_scales() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let Some(original) = corpus.frames.get(&56) else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.random_events.jar_fairy = true;
+    cfg.privileges.ad_free_pass = true;
+    for scale in SCALES {
+        let f = scaled(original, scale)?;
+        corpus.cache.prepare(f.width, f.height)?;
+        let mut engine = AutomationEngine::new();
+        let now = Instant::now();
+        let a = observe(&mut engine, &cfg, &f, &corpus.cache, now)?
+            .ok_or_else(|| problem("jar did not claim"))?;
+        assert_eq!((a.id, a.kind), ("jar_claim_reward", ActionKind::Click));
+        assert!(
+            observe(
+                &mut engine,
+                &cfg,
+                &f,
+                &corpus.cache,
+                now + Duration::from_millis(500)
+            )?
+            .is_none()
         );
     }
     Ok(())

@@ -283,6 +283,14 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
         "cat_feed_normal",
         "cat_feed_x2",
         "cat_play_marker",
+        "invite_popup_marker",
+        "cat_gift_entry",
+        "cat_play_entry",
+        "cat_gift_select_marker",
+        "cat_gift_claim_marker",
+        "cat_gift_claim_all",
+        "cat_gift_done_marker",
+        "cat_play_drag_marker",
         "event_popup_marker",
     ];
     let mut text = synthetic_manifest(&ids)?;
@@ -314,6 +322,7 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
         "butterfly",
         "event_snail",
         "cat_feed_x2",
+        "cat_gift_claim_all",
         "unknown",
     ] {
         assert!(cache.requires_ad_free(id));

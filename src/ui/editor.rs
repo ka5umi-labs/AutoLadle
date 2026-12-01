@@ -103,10 +103,14 @@ pub(super) fn features(ui: &mut Ui, cfg: &mut AppConfig) -> bool {
         ui.add_enabled_ui(cfg.features.auto_random_events, |ui| {
             ui.horizontal_wrapped(|ui| {
                 changed |= ui.checkbox(&mut r.hot_air_balloon, "热气球").changed();
+                changed |= ui
+                    .checkbox(&mut r.cat_gift, "猫咪礼物（免广可全部领取）")
+                    .changed();
+                changed |= ui.checkbox(&mut r.cat_play, "毛球玩耍").changed();
                 changed |= ui.checkbox(&mut r.camera_mission, "摄影任务").changed();
                 changed |= ui
                     .checkbox(&mut r.cat_feed, "自动喂食（无免广仅免费）")
-                    .on_hover_text("有免广权益时选择绿色喂食 x2；无权益只选择青绿色免费按钮。选玩具页面始终等待手动操作。")
+                    .on_hover_text("有免广权益时选择绿色喂食 x2；无权益只选择青绿色免费按钮。")
                     .changed();
                 changed |= ui
                     .checkbox(&mut r.recipe_bubble, "收取闪电食谱泡泡")

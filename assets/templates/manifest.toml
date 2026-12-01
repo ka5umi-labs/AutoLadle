@@ -90,6 +90,8 @@ min_saturation = 0.16
 [[templates]]
 id = "jar_fairy"
 file = "jar_fairy.png"
+# 5233 原始客户区 (249,484,83,47)，裁片已归一到基准采样密度。
+variants = ["jar_fairy_540.png"]
 threshold = 0.92
 requires_ad_free = true
 roi = { anchor = "Center", x = -0.0019157088, y = -0.0080645161, width = 0.7854406130, height = 0.4311827957 }
@@ -101,7 +103,7 @@ id = "hot_air_balloon"
 file = "hot_air_balloon.png"
 threshold = 0.90
 requires_ad_free = false
-roi = { anchor = "FullNormalized", x = 0.0000000000, y = 0.0408602151, width = 1.0000000000, height = 0.7182795699 }
+roi = { anchor = "FullNormalized", x = 0.14, y = 0.0408602151, width = 0.72, height = 0.7182795699 }
 min_saturation = 0.30
 
 # client5.png: raw client (x,y,w,h) = 99,311,38,27
@@ -110,7 +112,7 @@ id = "recipe_bubble"
 file = "recipe_bubble.png"
 threshold = 0.84
 requires_ad_free = false
-roi = { anchor = "FullNormalized", x = 0.0000000000, y = 0.1182795699, width = 1.0000000000, height = 0.7526881720 }
+roi = { anchor = "FullNormalized", x = 0.14, y = 0.1182795699, width = 0.72, height = 0.7526881720 }
 min_saturation = 0.07
 
 
@@ -277,7 +279,9 @@ roi = { anchor = "Center", x = -0.00095785, y = -0.05913978, width = 0.32758621,
 [[templates]]
 id = "jar_reward_marker"
 file = "jar_reward_marker.png"
-threshold = 0.9
+# 5233 原始客户区 (235,633,131,21)，裁片已归一到基准采样密度。
+variants = ["jar_reward_marker_540.png"]
+threshold = 0.90
 roi = { anchor = "Center", x = 0.01532567, y = 0.10483871, width = 0.73180077, height = 0.23118280 }
 
 # 场景奖励「获取奖励 x20」；须同时识别罐子标题。禁止点击遮罩。
@@ -286,6 +290,8 @@ roi = { anchor = "Center", x = 0.01532567, y = 0.10483871, width = 0.73180077, h
 id = "jar_claim_reward"
 color_filter = "reward_green"
 file = "jar_claim_reward.png"
+# 5233 原始客户区 (286,660,68,24)，裁片已归一到基准采样密度。
+variants = ["jar_claim_reward_540.png"]
 threshold = 0.825
 roi = { anchor = "Center", x = 0.03065134, y = 0.15000000, width = 0.55172414, height = 0.18817204 }
 min_saturation = 0.18
@@ -374,8 +380,6 @@ min_saturation = 0.18
 id = "cat_play_marker"
 source_scale = 1.02473 # 535x953 artwork vs. 522x930 reference canvas
 file = "cat_play_marker.png"
-# 540×1010 拖动阶段，原始客户区 (194,689,152,23)。
-variants = ["cat_play_drag.png"]
 threshold = 0.86
 roi = { anchor = "Center", x = 0.00093458, y = 0.17418678, width = 0.48224299, height = 0.07240294 }
 
@@ -402,3 +406,72 @@ roi = { anchor = "BottomCenter", x = 0.037, y = 0.0774, width = 0.105, height = 
 click_bottom_box = { width = 10, height = 8 }
 click_offset_x = 11
 click_offset_y = -10
+
+# 6112 邀请好友标题 (193,176,153,41)，保持头像与分享按钮在裁片外。
+[[templates]]
+id = "invite_popup_marker"
+file = "invite_popup_marker.png"
+source_scale = 1.027
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.28, y = 0.09, width = 0.44, height = 0.12 }
+
+# 6151 白色省略号气泡 (501,532,19,14)，下移至猫头像。
+[[templates]]
+id = "cat_gift_entry"
+file = "cat_gift_entry.png"
+source_scale = 1.027
+threshold = 0.88
+roi = { anchor = "FullNormalized", x = 0.85, y = 0.44, width = 0.15, height = 0.28 }
+click_offset_x = -13
+click_offset_y = 22
+
+# 6151 毛球内部 (484,600,21,21)；小尺寸纹理来自 client5 (466,583,24,20)。
+[[templates]]
+id = "cat_play_entry"
+file = "cat_play_entry.png"
+variants = ["cat_play_entry_small.png"]
+source_scale = 1.027
+threshold = 0.79
+roi = { anchor = "FullNormalized", x = 0.85, y = 0.44, width = 0.15, height = 0.28 }
+
+# 6218 底部白条 (214,676,111,25)。
+[[templates]]
+id = "cat_gift_select_marker"
+file = "cat_gift_select_marker.png"
+source_scale = 1.027
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.28, y = 0.61, width = 0.44, height = 0.1 }
+
+# 6223 固定提示 (169,676,202,23)。
+[[templates]]
+id = "cat_gift_claim_marker"
+file = "cat_gift_claim_marker.png"
+source_scale = 1.027
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.24, y = 0.61, width = 0.52, height = 0.1 }
+
+# 6223 绿色按钮内部 (224,721,92,50)。
+[[templates]]
+id = "cat_gift_claim_all"
+file = "cat_gift_claim_all.png"
+source_scale = 1.027
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.28, y = 0.66, width = 0.44, height = 0.12 }
+color_filter = "reward_green"
+requires_ad_free = true
+
+# 6226 票券提示 (185,218,173,23)，另校验蓝色礼物卡片。
+[[templates]]
+id = "cat_gift_done_marker"
+file = "cat_gift_done_marker.png"
+source_scale = 1.027
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.26, y = 0.135, width = 0.48, height = 0.1 }
+
+# 540×1010 原始客户区 (194,689,152,23)。
+[[templates]]
+id = "cat_play_drag_marker"
+file = "cat_play_drag.png"
+source_scale = 1.027
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.28, y = 0.62, width = 0.44, height = 0.11 }

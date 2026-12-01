@@ -34,6 +34,8 @@ camera_mission = true
 recipe_bubble = true
 # 喂食页：启用时有免广点绿色双倍，无免广只点青绿色免费喂食。关闭后停在此页。
 cat_feed = true
+cat_gift = true
+cat_play = true
 # 下列项目同时要求 ad_free_pass；只声明账号实际已有的权益。
 butterfly = false
 event_snail = false

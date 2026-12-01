@@ -1,0 +1,112 @@
+//! Toy and arrow geometry inside the striped room on the drag page.
+use super::{FrameBuffer, roi::Rect};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug)]
+pub(crate) struct Gesture {
+    pub grab: (u32, u32),
+    pub bounds: Rect,
+    pub axis: Axis,
+}
+
+pub(crate) fn gesture(frame: &FrameBuffer) -> Option<Gesture> {
+    if !frame.valid() {
+        return None;
+    }
+    let (w, h) = (frame.width, frame.height);
+    let pixel = |x: u32, y: u32| &frame.rgba[((y * w + x) as usize) * 4..][..3];
+    // The toy sits above the cat. Search a toy-width window for its outlines,
+    // excluding the progress bar, ears, card border and stripes.
+    let span = (w / 12).max(1) as usize;
+    let left = w / 5;
+    let mut columns = Vec::new();
+    for x in left..w * 4 / 5 {
+        let mut count = 0u64;
+        let mut sum_y = 0u64;
+        for y in h * 395 / 1000..h * 45 / 100 {
+            let rgb = pixel(x, y);
+            if rgb[0] < 211 && rgb[1] < 172 && rgb[2] < 175 {
+                count += 1;
+                sum_y += u64::from(y);
+            }
+        }
+        columns.push((count, count * u64::from(x), sum_y));
+    }
+    let best = columns
+        .windows(span)
+        .max_by_key(|xs| xs.iter().map(|c| c.0).sum::<u64>())?;
+    let count = best.iter().map(|c| c.0).sum::<u64>();
+    if count < u64::from(w / 40).max(1) {
+        return None;
+    }
+    let x = (best.iter().map(|c| c.1).sum::<u64>() / count) as u32;
+    let y = (best.iter().map(|c| c.2).sum::<u64>() / count) as u32;
+    let bounds = Rect {
+        x: w / 5,
+        y: h * 32 / 100,
+        width: w * 3 / 5,
+        height: h * 28 / 100,
+    };
+    if !bounds.contains(x, y) {
+        return None;
+    }
+    let mut horizontal = 0;
+    let mut vertical = 0;
+    for row in bounds.y..bounds.y + bounds.height {
+        for col in bounds.x..bounds.x + bounds.width {
+            let (dx, dy) = (x.abs_diff(col), y.abs_diff(row));
+            if !(w / 18..=w / 4).contains(&dx.max(dy)) {
+                continue;
+            }
+            let rgb = pixel(col, row);
+            if rgb[0] >= 243 && (216..=244).contains(&rgb[1]) && (161..=200).contains(&rgb[2]) {
+                if dx >= dy {
+                    horizontal += 1;
+                } else {
+                    vertical += 1;
+                }
+            }
+        }
+    }
+    let axis = if vertical > horizontal && vertical > w / 40 {
+        Axis::Vertical
+    } else {
+        Axis::Horizontal
+    };
+    Some(Gesture {
+        grab: (x, y),
+        bounds,
+        axis,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hidden_arrow_defaults_to_horizontal_and_vertical_cluster_changes_axis() {
+        let mut f = FrameBuffer {
+            width: 200,
+            height: 350,
+            rgba: vec![255; 200 * 350 * 4],
+            gray: vec![255; 200 * 350],
+        };
+        for y in 144..155 {
+            for x in 96..105 {
+                f.rgba[(y * 200 + x) * 4..][..3].fill(125);
+            }
+        }
+        assert_eq!(gesture(&f).map(|g| g.axis), Some(Axis::Horizontal));
+        for y in 116..127 {
+            for x in 96..105 {
+                f.rgba[(y * 200 + x) * 4..][..3].copy_from_slice(&[255, 233, 186]);
+            }
+        }
+        assert_eq!(gesture(&f).map(|g| g.axis), Some(Axis::Vertical));
+    }
+}

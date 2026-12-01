@@ -209,7 +209,17 @@ fn hud_interrupt(
             return Ok(Some("底部福罐入口抢占"));
         }
     }
-    if visible("cat_play_marker")? {
+    for id in [
+        "cat_gift_select_marker",
+        "cat_gift_claim_marker",
+        "cat_gift_done_marker",
+        "invite_popup_marker",
+    ] {
+        if visible(id)? {
+            return Ok(Some(id));
+        }
+    }
+    if visible("cat_play_marker")? || visible("cat_play_drag_marker")? {
         return Ok(Some("进入猫咪玩耍页"));
     }
     if visible("cat_feed_marker")? {
@@ -487,6 +497,25 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                 }
                 p
             };
+            if i > 0 {
+                let (top, frame) = self.capturer.capture_game(self.window)?;
+                if top != self.chrome_top_px
+                    || frame.width != self.window.client_width
+                    || frame.height.checked_add(top) != Some(self.window.client_height)
+                    || hud_interrupt(c, &mut |id| {
+                        checked_match(self.cache, frame, id, &self.signals.cancel)
+                    })?
+                    .is_some()
+                    || !self
+                        .cache
+                        .detect(action.id, frame)
+                        .and_then(|r| self.cache.action_rect(action.id, r))
+                        .is_some_and(|r| r.contains(x, y))
+                {
+                    self.rescan = true;
+                    return Ok(());
+                }
+            }
             let client_y = client_y(self.chrome_top_px, y, self.window.client_height)
                 .map_err(|e| context(e, x, y))?;
             if self.chrome_top_px == 0
@@ -517,6 +546,36 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
             } else {
                 1
             };
+            if let ActionKind::DragOscillate { axis } = action.kind {
+                let (receipt, end) = Win32InputController::drag_while(
+                    destination,
+                    axis,
+                    steps.max(8),
+                    &self.signals.cancel,
+                    self.window,
+                    || {
+                        let (top, frame) = self.capturer.capture_game(self.window)?;
+                        if top != self.chrome_top_px
+                            || frame.width != self.window.client_width
+                            || frame.height.checked_add(top) != Some(self.window.client_height)
+                        {
+                            return Ok(false);
+                        }
+                        let visible =
+                            |id| checked_match(self.cache, frame, id, &self.signals.cancel);
+                        Ok(!visible("cat_feed_marker")? && visible("cat_play_drag_marker")?)
+                    },
+                )?;
+                self.output.emit(Event::Log {
+                    warning: false,
+                    text: format!(
+                        "{} release_reason={end:?}",
+                        delivered(action, receipt, 1, 1)
+                    ),
+                });
+                self.rescan = true;
+                return Ok(());
+            }
             if action.kind == ActionKind::RapidTap {
                 return self.sell(destination, steps, c);
             }
@@ -745,6 +804,11 @@ impl Worker {
             "jar_reward_marker",
             "cat_feed_marker",
             "cat_play_marker",
+            "cat_play_drag_marker",
+            "cat_gift_select_marker",
+            "cat_gift_claim_marker",
+            "cat_gift_done_marker",
+            "invite_popup_marker",
         ] {
             if !cache.is_ready(id) {
                 return Err(AppError::Config(format!("{id} 不可用，不执行自动输入")));
@@ -1170,7 +1234,15 @@ mod tests {
                 }
             }
         }
-        for marker in ["cat_play_marker", "cat_feed_marker"] {
+        for marker in [
+            "cat_play_marker",
+            "cat_feed_marker",
+            "cat_play_drag_marker",
+            "invite_popup_marker",
+            "cat_gift_select_marker",
+            "cat_gift_claim_marker",
+            "cat_gift_done_marker",
+        ] {
             assert!(
                 p.observe(
                     &c,

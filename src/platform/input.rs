@@ -2,7 +2,10 @@ use super::{
     api, fail,
     window::{WindowInfo, checked_hwnd, geometry},
 };
-use crate::{error::Result, vision::roi::Rect};
+use crate::{
+    error::Result,
+    vision::{cat_play::Axis, roi::Rect},
+};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -252,7 +255,7 @@ impl Win32InputController {
             window,
             require_foreground,
         };
-        let (receipt, _) = input.submit(hold_duration(duration), |_| Ok(true))?;
+        let (receipt, _) = input.submit(hold_duration(duration), None, |_| Ok(true))?;
         Ok(receipt)
     }
 
@@ -276,7 +279,7 @@ impl Win32InputController {
         let started = Instant::now();
         let mut rng = rand::rng();
         rapid_batch(
-            guard,
+            || guard.check(),
             || {
                 // SAFETY: read-only query. Do not send UP for a button already held by the user.
                 if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
@@ -312,7 +315,30 @@ impl Win32InputController {
         };
         with_probes(
             min_hold.clamp(Duration::from_millis(250), Duration::from_secs(2)),
-            |poll| input.submit(HOLD_LIMIT, poll),
+            || Duration::from_millis(rand::random_range(180..=240)),
+            |poll| input.submit(HOLD_LIMIT, None, poll),
+            should_continue,
+        )
+    }
+    pub(crate) fn drag_while(
+        destination: ClientTarget,
+        axis: Axis,
+        smooth_steps: u32,
+        cancellation: &AtomicBool,
+        window: &WindowInfo,
+        should_continue: impl FnMut() -> Result<bool>,
+    ) -> Result<(InputReceipt, HoldEnd)> {
+        let input = InputAttempt {
+            destination,
+            smooth_steps,
+            cancellation,
+            window,
+            require_foreground: true,
+        };
+        with_probes(
+            Duration::from_millis(300),
+            || Duration::from_millis(300),
+            |poll| input.submit(Duration::from_secs(15), Some(axis), poll),
             should_continue,
         )
     }
@@ -388,6 +414,7 @@ fn rapid_batch<Release: FnOnce() -> Result<()>>(
 /// operation. The caller blocks between probes, including during mouse travel.
 fn with_probes<T: Send>(
     first: Duration,
+    interval: impl Fn() -> Duration + Send,
     drive: impl FnOnce(&mut dyn FnMut(Duration) -> Result<bool>) -> Result<T> + Send,
     mut probe: impl FnMut() -> Result<bool>,
 ) -> Result<T> {
@@ -417,7 +444,7 @@ fn with_probes<T: Send>(
                             .map_err(|e| fail(format_args!("Hold probe request: {e}")))?;
                         // Schedule start-to-start. Never overlap probes, even if a capture
                         // takes longer than the interval on a busy renderer.
-                        next = elapsed + Duration::from_millis(rand::random_range(180..=240));
+                        next = elapsed + interval();
                         pending = true;
                     }
                     Ok(true)
@@ -478,8 +505,71 @@ struct InputAttempt<'a> {
     window: &'a WindowInfo,
     require_foreground: bool,
 }
+fn oscillation_point(d: ClientTarget, axis: Axis, elapsed: Duration, amplitude: u32) -> (u32, u32) {
+    let phase = (elapsed.as_secs_f64() * std::f64::consts::TAU / 0.300).sin();
+    let coordinate = |start: u32, lo: u32, size: u32| {
+        let travel = if phase >= 0.0 {
+            lo + size - 1 - start
+        } else {
+            start - lo
+        };
+        (f64::from(start) + phase * f64::from(travel.min(amplitude))).round() as u32
+    };
+    match axis {
+        Axis::Horizontal => (coordinate(d.x, d.bounds.x, d.bounds.width), d.y),
+        Axis::Vertical => (d.x, coordinate(d.y, d.bounds.y, d.bounds.height)),
+    }
+}
+
+struct PointerGuard<'a, 'w> {
+    input: &'a InputAttempt<'w>,
+    hwnd: HWND,
+    origin: POINT,
+    expected: POINT,
+}
+impl PointerGuard<'_, '_> {
+    fn check(&self) -> Result<(u32, u32)> {
+        let Self {
+            input,
+            hwnd,
+            origin,
+            expected: end,
+        } = *self;
+        let InputAttempt {
+            window,
+            require_foreground,
+            destination,
+            cancellation,
+            ..
+        } = *input;
+
+        checked_hwnd(window, require_foreground)?;
+        if client_origin(hwnd, window)? != origin {
+            return Err(fail("Client origin moved"));
+        }
+        let actual = cursor()?;
+        if !near_target(actual, end) {
+            return Err(fail("Pointer moved more than 2px from target"));
+        }
+        let client = client_position(actual, origin, window.client_width, window.client_height)?;
+        destination.check(client)?;
+        hit(hwnd, actual)?;
+        check_cancel(cancellation)?;
+        Ok(client)
+    }
+    fn advance(&mut self, axis: Axis, elapsed: Duration) -> Result<()> {
+        let d = self.input.destination;
+        let (x, y) = oscillation_point(d, axis, elapsed, self.input.window.client_width / 6);
+        d.check((x, y))?;
+        let point = target(self.origin, self.input.window, x, y)?;
+        hit(self.hwnd, point)?;
+        move_to(point)?;
+        self.expected = point;
+        Ok(())
+    }
+}
 impl InputAttempt<'_> {
-    fn position(&self) -> Result<impl Fn() -> Result<(u32, u32)> + '_> {
+    fn position(&self) -> Result<PointerGuard<'_, '_>> {
         let Self {
             destination,
             smooth_steps,
@@ -529,27 +619,18 @@ impl InputAttempt<'_> {
         ) {
             return Err(fail("Input cancelled during pointer settle"));
         }
-        Ok(move || {
-            checked_hwnd(window, require_foreground)?;
-            if client_origin(hwnd, window)? != origin {
-                return Err(fail("Client origin moved"));
-            }
-            let actual = cursor()?;
-            if !near_target(actual, end) {
-                return Err(fail("Pointer moved more than 2px from target"));
-            }
-            let client =
-                client_position(actual, origin, window.client_width, window.client_height)?;
-            destination.check(client)?;
-            hit(hwnd, actual)?;
-            check_cancel(cancellation)?;
-            Ok(client)
+        Ok(PointerGuard {
+            input: self,
+            hwnd,
+            origin,
+            expected: end,
         })
     }
 
     fn submit(
         self,
         limit: Duration,
+        axis: Option<Axis>,
         poll: impl FnMut(Duration) -> Result<bool>,
     ) -> Result<(InputReceipt, HoldEnd)> {
         let begin = || {
@@ -558,15 +639,21 @@ impl InputAttempt<'_> {
             if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
                 return Err(fail("Left button already in use"));
             }
-            let client = guard()?;
+            let client = guard.check()?;
             send(MOUSEEVENTF_LEFTDOWN, 0, 0)?;
             Ok((Pressed(true), Instant::now(), client, guard))
         };
-        let (mut pressed, started, (client_x, client_y), guard) =
+        let (mut pressed, started, (client_x, client_y), mut guard) =
             begin().map_err(|e| fail(format_args!("LEFTDOWN not submitted, hold_ms=0: {e}")))?;
         let (hold_ms, end) = supervise_press(
             limit,
-            || guard().map(|_| ()),
+            || {
+                guard.check()?;
+                if let Some(axis) = axis {
+                    guard.advance(axis, started.elapsed())?;
+                }
+                Ok(())
+            },
             poll,
             || started.elapsed(),
             thread::sleep,
@@ -593,6 +680,32 @@ impl InputAttempt<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drag_stays_in_the_verified_client_rectangle_through_every_turn() {
+        let target = ClientTarget {
+            x: 110,
+            y: 125,
+            bounds: Rect {
+                x: 100,
+                y: 120,
+                width: 90,
+                height: 95,
+            },
+        };
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            let point = |ms| oscillation_point(target, axis, Duration::from_millis(ms), 50);
+            for ms in 0..=300 {
+                let (x, y) = point(ms);
+                assert!(target.bounds.contains(x, y));
+            }
+            assert_eq!(point(0), (110, 125));
+            assert_eq!(point(300), (110, 125));
+            match axis {
+                Axis::Horizontal => assert_eq!((point(75), point(225)), ((160, 125), (100, 125))),
+                Axis::Vertical => assert_eq!((point(75), point(225)), ((110, 175), (110, 120))),
+            }
+        }
+    }
     #[test]
     fn tolerance_does_not_expand_action_bounds_into_adjacent_control() -> Result<()> {
         let canvas = Rect {
@@ -697,6 +810,7 @@ mod tests {
         let saw_release = Cell::new(false);
         let result = with_probes(
             first,
+            || Duration::from_millis(200),
             move |poll| {
                 let clock = Cell::new(Duration::ZERO);
                 supervise_press(
