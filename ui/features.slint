@@ -1,0 +1,435 @@
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import {
+    NumberStepper,
+    SectionHeading,
+    SegmentedChoice,
+    SmoothSlider,
+    StatusPill,
+    SurfaceCard,
+    ToggleRow,
+} from "components.slint";
+
+export component FeaturesPage inherits VerticalLayout {
+    spacing: 16px;
+
+    SectionHeading {
+        eyebrow: "02 / FEATURES";
+        title: "功能与特权";
+        subtitle: "选择自动执行的任务；修改草稿后点击底部「保存并热更新」立即生效。";
+    }
+
+    // 1. Ad-free Privilege Card
+    SurfaceCard {
+        title: "免广告特权";
+        badge-text: AppState.draft-ad-free-pass ? "权益已声明" : "安全锁定中";
+        badge-tone: AppState.draft-ad-free-pass ? "accent" : "warn";
+        badge-dot: true;
+
+        ToggleRow {
+            label: "我已在游戏中购买免广告特权";
+            description: AppState.draft-ad-free-pass
+                ? "仅在游戏内权益有效时启用。此开关不会购买或解锁任何游戏权益。"
+                : "未声明免广告特权时，所有广告关联事件均处于安全锁定状态。";
+            checked <=> AppState.draft-ad-free-pass;
+            toggled(_) => { AppState.draft-edited(); }
+        }
+
+        if !AppState.draft-ad-free-pass: Rectangle {
+            border-radius: 8px;
+            background: Theme.warn-soft;
+            border-width: 1px;
+            border-color: Theme.warn-border;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+
+                Text {
+                    text: "已锁定 · 青蛙王子、蝴蝶、活动蜗牛、罐子精灵、离线与双倍奖励及标记为免广的入口不会执行。";
+                    font-size: 12px;
+                    color: Theme.warn;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // 2. Master Feature Switches
+    SurfaceCard {
+        title: "挂机功能总开关";
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "自动升级";
+                description: "持续检测并升级设施等级";
+                checked <=> AppState.draft-auto-upgrade;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "研究食谱";
+                description: "自动升级推荐食谱提升售价";
+                checked <=> AppState.draft-auto-recipe-upgrade;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "第一格连点售卖料理";
+                description: "底栏出现可售料理时，在左下角第一格原地连点售卖";
+                checked <=> AppState.draft-auto-collect-dishes;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "日常与常驻玩法";
+                description: "每日任务、成就、邮件与蓝天旅行社";
+                checked <=> AppState.draft-auto-daily-tasks;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "随机事件";
+                description: "自动响应热气球、礼物、毛球玩耍及免广事件";
+                checked <=> AppState.draft-auto-random-events;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "异常弹窗恢复";
+                description: "误入商城、设置、活动推广或邀请弹窗时点击暗色遮罩退出";
+                checked <=> AppState.draft-auto-popup-recovery;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+    }
+
+    // 3. Upgrade Mode & Long-Press Parameters
+    SurfaceCard {
+        property <bool> upgrade-enabled: AppState.draft-auto-upgrade || AppState.draft-auto-recipe-upgrade;
+        title: "设施与食谱升级";
+        badge-text: upgrade-enabled ? (AppState.draft-upgrade-long-press ? "持续长按" : "单击模式") : "已停用";
+        badge-tone: upgrade-enabled ? "accent" : "muted";
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 6px;
+
+                Text {
+                    text: "操作方式";
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: upgrade-enabled ? Theme.text-secondary : Theme.text-muted;
+                }
+
+                SegmentedChoice {
+                    first-label: "单击（45–85 ms）";
+                    second-label: "持续长按（推荐）";
+                    second-selected <=> AppState.draft-upgrade-long-press;
+                    enabled: upgrade-enabled;
+                    changed(_) => { AppState.draft-edited(); }
+                }
+            }
+
+            NumberStepper {
+                width: 210px;
+                label: "升级冷却";
+                unit: "ms";
+                value <=> AppState.draft-upgrade-cooldown-ms;
+                enabled: upgrade-enabled;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("upgrade_cooldown_ms", -100); }
+                increment => { AppState.nudge-number("upgrade_cooldown_ms", 100); }
+            }
+        }
+
+        if AppState.draft-upgrade-long-press: Rectangle {
+            border-radius: Theme.radius-tile;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+
+                Text {
+                    text: "一次按住，白闪和金闪期间继续升级。食谱连续三次确认灰态、设施连续四次确认卡片消失后松开，单次最长 45 秒。";
+                    font-size: 12.5px;
+                    color: Theme.text-primary;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "暂停、退出、窗口失焦或移开鼠标会立即中断长按。设施升级也会为可领取的离线收益和罐子精灵让位。";
+                    font-size: 11.5px;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+
+                SmoothSlider {
+                    label: "首次检查按钮延迟";
+                    value-label: AppState.draft-long-press-min-ms + " ms";
+                    hint: "从按下开始计时（250–2000 ms）。首次检查后约每 200 ms 复查底色与卡片光效，输入保护从按下即生效。";
+                    min: 250;
+                    max: 2000;
+                    value <=> AppState.draft-long-press-min-ms;
+                    enabled: upgrade-enabled;
+                    edited(_) => { AppState.draft-edited(); }
+                }
+            }
+        }
+    }
+
+    // 4. Daily Tasks & Permanent Workflows (incl. Blue Sky Travel Agency)
+    SurfaceCard {
+        title: "任务与常驻玩法";
+        badge-text: AppState.draft-auto-daily-tasks ? "已启用" : "总开关已关闭";
+        badge-tone: AppState.draft-auto-daily-tasks ? "accent" : "muted";
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "每日任务";
+                checked <=> AppState.draft-task-daily-mission;
+                enabled: AppState.draft-auto-daily-tasks;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "成就";
+                checked <=> AppState.draft-task-achievement;
+                enabled: AppState.draft-auto-daily-tasks;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "邮件与礼物";
+                checked <=> AppState.draft-task-mail-or-gift;
+                enabled: AppState.draft-auto-daily-tasks;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "蓝天旅行社（领奖与一键派出）";
+                description: "自动领取完成旅行奖励并一键派出猫咪；不点击底部刷新与广告补次";
+                checked <=> AppState.draft-task-travel-agency;
+                enabled: AppState.draft-auto-daily-tasks;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+    }
+
+    // 5. Random Events (Free + Ad-Free Exclusive)
+    SurfaceCard {
+        title: "随机事件";
+        badge-text: AppState.draft-auto-random-events ? "已启用" : "总开关已关闭";
+        badge-tone: AppState.draft-auto-random-events ? "accent" : "muted";
+
+        Text {
+            text: "开启免广、随机事件及对应开关后，优先领取离线收益和罐子精灵，再处理其他奖励、面板或主页操作。";
+            font-size: 12px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        // Sub-group A: Free events
+        Text {
+            text: "常规事件（无需免广告）";
+            font-size: 12px;
+            font-weight: 700;
+            color: Theme.accent;
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "热气球";
+                checked <=> AppState.draft-event-hot-air-balloon;
+                enabled: AppState.draft-auto-random-events;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "猫咪礼物（免广可全部领取）";
+                description: "自动挑选礼盒；未开启免广告时领取 1 份免费礼物后安全关闭";
+                checked <=> AppState.draft-event-cat-gift;
+                enabled: AppState.draft-auto-random-events;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "毛球玩耍";
+                description: "自动选择毛球玩具按黄色箭头方向在框内安全拖动，完成后衔接喂食";
+                checked <=> AppState.draft-event-cat-play;
+                enabled: AppState.draft-auto-random-events;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "摄影任务";
+                checked <=> AppState.draft-event-camera-mission;
+                enabled: AppState.draft-auto-random-events;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "自动喂食（无免广仅免费）";
+                description: "有免广权益时选绿色喂食 x2；无权益只选青绿色免费按钮";
+                checked <=> AppState.draft-event-cat-feed;
+                enabled: AppState.draft-auto-random-events;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "收取闪电食谱泡泡";
+                checked <=> AppState.draft-event-recipe-bubble;
+                enabled: AppState.draft-auto-random-events;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+
+        // Sub-group B: Ad-free exclusive recessed container
+        Rectangle {
+            property <bool> ad-events-enabled: AppState.draft-auto-random-events && AppState.draft-ad-free-pass;
+            border-radius: Theme.radius-tile;
+            background: AppState.draft-ad-free-pass ? Theme.bg-surface : Theme.warn-soft;
+            border-width: 1px;
+            border-color: AppState.draft-ad-free-pass ? Theme.border-subtle : Theme.warn-border;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    Text {
+                        text: "免广告特权专属";
+                        font-size: 12.5px;
+                        font-weight: 700;
+                        color: AppState.draft-ad-free-pass ? Theme.accent : Theme.warn;
+                        vertical-alignment: center;
+                    }
+
+                    if !AppState.draft-ad-free-pass: StatusPill {
+                        text: "未声明免广，条目已锁定";
+                        tone: "warn";
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        label: "青蛙王子";
+                        recessed: false;
+                        checked <=> AppState.draft-event-frog-prince;
+                        enabled: ad-events-enabled;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        label: "蝴蝶";
+                        recessed: false;
+                        checked <=> AppState.draft-event-butterfly;
+                        enabled: ad-events-enabled;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        label: "活动蜗牛";
+                        recessed: false;
+                        checked <=> AppState.draft-event-event-snail;
+                        enabled: ad-events-enabled;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        label: "离线收益";
+                        recessed: false;
+                        checked <=> AppState.draft-event-offline-reward;
+                        enabled: ad-events-enabled;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        label: "罐子精灵";
+                        recessed: false;
+                        checked <=> AppState.draft-event-jar-fairy;
+                        enabled: ad-events-enabled;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        label: "双倍奖励";
+                        recessed: false;
+                        checked <=> AppState.draft-event-double-reward;
+                        enabled: ad-events-enabled;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
+                }
+            }
+        }
+    }
+}

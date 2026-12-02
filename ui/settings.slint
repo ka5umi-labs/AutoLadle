@@ -1,0 +1,278 @@
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import {
+    LabeledInput,
+    NumberStepper,
+    SectionHeading,
+    SmoothSlider,
+    SurfaceCard,
+    ToggleRow,
+} from "components.slint";
+
+export component SettingsPage inherits VerticalLayout {
+    spacing: 16px;
+
+    SectionHeading {
+        eyebrow: "03 / SETTINGS";
+        title: "防检测与窗口";
+        subtitle: "在两次扫描之间休眠；增大扫描间隔可进一步降低后台占用与功耗。";
+    }
+
+    // 1. Scan & Anti-detect cadence
+    SurfaceCard {
+        title: "扫描与输入节奏";
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            NumberStepper {
+                horizontal-stretch: 1;
+                label: "最短扫描间隔";
+                unit: "ms";
+                value <=> AppState.draft-scan-min-ms;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("scan_interval_min_ms", -50); }
+                increment => { AppState.nudge-number("scan_interval_min_ms", 50); }
+            }
+
+            NumberStepper {
+                horizontal-stretch: 1;
+                label: "最长扫描间隔";
+                unit: "ms";
+                value <=> AppState.draft-scan-max-ms;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("scan_interval_max_ms", -50); }
+                increment => { AppState.nudge-number("scan_interval_max_ms", 50); }
+            }
+        }
+
+        SmoothSlider {
+            label: "点击内缩边距比例";
+            value-label: "0." + (AppState.draft-click-margin-pct < 10 ? "0" : "")
+                + AppState.draft-click-margin-pct + " (" + AppState.draft-click-margin-pct + "%)";
+            hint: "在目标命中框内部随机落点时，四周保留的内缩边距比例（0.00–0.49）。";
+            min: 0;
+            max: 49;
+            value <=> AppState.draft-click-margin-pct;
+            edited(_) => { AppState.draft-edited(); }
+        }
+
+        // Smooth move
+        Rectangle {
+            border-radius: Theme.radius-tile;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 14px;
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        recessed: false;
+                        label: "平滑移动光标";
+                        description: "按分段插值将鼠标移至目标落点，避免瞬移";
+                        checked <=> AppState.draft-smooth-move;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
+
+                    NumberStepper {
+                        width: 180px;
+                        label: "移动步数";
+                        unit: "步";
+                        value <=> AppState.draft-smooth-move-steps;
+                        enabled: AppState.draft-smooth-move;
+                        edited(_) => { AppState.draft-edited(); }
+                        decrement => { AppState.nudge-number("smooth_move_steps", -1); }
+                        increment => { AppState.nudge-number("smooth_move_steps", 1); }
+                    }
+                }
+            }
+        }
+
+        // Micro break
+        Rectangle {
+            border-radius: Theme.radius-tile;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+
+                ToggleRow {
+                    recessed: false;
+                    label: "定期微休息";
+                    description: "每隔一段时间随机短暂停顿，模拟人工操作节奏";
+                    checked <=> AppState.draft-micro-break-enabled;
+                    toggled(_) => { AppState.draft-edited(); }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    NumberStepper {
+                        horizontal-stretch: 1;
+                        label: "休息间隔";
+                        unit: "秒";
+                        value <=> AppState.draft-micro-break-interval-secs;
+                        enabled: AppState.draft-micro-break-enabled;
+                        edited(_) => { AppState.draft-edited(); }
+                        decrement => { AppState.nudge-number("micro_break_interval_secs", -30); }
+                        increment => { AppState.nudge-number("micro_break_interval_secs", 30); }
+                    }
+
+                    NumberStepper {
+                        horizontal-stretch: 1;
+                        label: "最短休息";
+                        unit: "ms";
+                        value <=> AppState.draft-micro-break-min-ms;
+                        enabled: AppState.draft-micro-break-enabled;
+                        edited(_) => { AppState.draft-edited(); }
+                        decrement => { AppState.nudge-number("micro_break_min_ms", -200); }
+                        increment => { AppState.nudge-number("micro_break_min_ms", 200); }
+                    }
+
+                    NumberStepper {
+                        horizontal-stretch: 1;
+                        label: "最长休息";
+                        unit: "ms";
+                        value <=> AppState.draft-micro-break-max-ms;
+                        enabled: AppState.draft-micro-break-enabled;
+                        edited(_) => { AppState.draft-edited(); }
+                        decrement => { AppState.nudge-number("micro_break_max_ms", -200); }
+                        increment => { AppState.nudge-number("micro_break_max_ms", 200); }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Game Window Configuration
+    SurfaceCard {
+        title: "游戏窗口";
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            LabeledInput {
+                horizontal-stretch: 1;
+                label: "进程名称";
+                placeholder: "例如 WeChatAppEx";
+                monospace: true;
+                value <=> AppState.draft-window-process;
+                edited(_) => { AppState.draft-edited(); }
+            }
+
+            LabeledInput {
+                horizontal-stretch: 1;
+                label: "标题关键词";
+                placeholder: "例如 猫咪和汤";
+                value <=> AppState.draft-window-title;
+                edited(_) => { AppState.draft-edited(); }
+            }
+        }
+
+        LabeledInput {
+            label: "窗口类名（可空）";
+            placeholder: "留空则不限制 Win32 窗口类名";
+            monospace: true;
+            value <=> AppState.draft-window-class;
+            edited(_) => { AppState.draft-edited(); }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "仅在游戏窗口位于前台时执行";
+                description: "切换至其他窗口时自动暂停输入，防止误触";
+                checked <=> AppState.draft-window-require-fg;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+
+            ToggleRow {
+                horizontal-stretch: 1;
+                label: "自动调整客户区尺寸";
+                description: "若客户区尺寸不一致，自动调整至下方目标分辨率";
+                checked <=> AppState.draft-window-auto-resize;
+                toggled(_) => { AppState.draft-edited(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            NumberStepper {
+                horizontal-stretch: 1;
+                label: "目标宽度";
+                unit: "px";
+                value <=> AppState.draft-window-target-w;
+                enabled: AppState.draft-window-auto-resize;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("target_client_width", -10); }
+                increment => { AppState.nudge-number("target_client_width", 10); }
+            }
+
+            NumberStepper {
+                horizontal-stretch: 1;
+                label: "目标高度";
+                unit: "px";
+                value <=> AppState.draft-window-target-h;
+                enabled: AppState.draft-window-auto-resize;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("target_client_height", -10); }
+                increment => { AppState.nudge-number("target_client_height", 10); }
+            }
+        }
+    }
+
+    // 3. Global Hotkeys
+    SurfaceCard {
+        title: "全局快捷键";
+
+        Text {
+            text: "使用 F1–F12，可与 Ctrl、Alt、Shift 组合，如 Ctrl+F8。热键不可重复。";
+            font-size: 12px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            LabeledInput {
+                horizontal-stretch: 1;
+                label: "启动 / 暂停";
+                placeholder: "F8";
+                monospace: true;
+                value <=> AppState.draft-hotkey-toggle;
+                edited(_) => { AppState.draft-edited(); }
+            }
+
+            LabeledInput {
+                horizontal-stretch: 1;
+                label: "安全退出";
+                placeholder: "F9";
+                monospace: true;
+                value <=> AppState.draft-hotkey-exit;
+                edited(_) => { AppState.draft-edited(); }
+            }
+
+            LabeledInput {
+                horizontal-stretch: 1;
+                label: "快速截图";
+                placeholder: "F10";
+                monospace: true;
+                value <=> AppState.draft-hotkey-capture;
+                edited(_) => { AppState.draft-edited(); }
+            }
+        }
+    }
+}

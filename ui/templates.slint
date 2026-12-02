@@ -1,0 +1,493 @@
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import {
+    ActionButton,
+    LabeledInput,
+    SectionHeading,
+    StatusPill,
+    SurfaceCard,
+    ToggleRow,
+    ToggleSwitch,
+} from "components.slint";
+
+export component TemplatesPage inherits VerticalLayout {
+    property <bool> cursor-inside: false;
+    property <int> cursor-client-x: 0;
+    property <int> cursor-client-y: 0;
+    property <int> cursor-pct-x: 0;
+    property <int> cursor-pct-y: 0;
+
+    spacing: 16px;
+
+    SectionHeading {
+        eyebrow: "04 / TEMPLATES";
+        title: "模板与采样";
+        subtitle: "截取原始客户区，从彩色可点击状态裁切小块 PNG；文件名须与清单一致。";
+    }
+
+    // 1. Capture workspace & real-time annotation preview
+    SurfaceCard {
+        title: "采样工作区与实时标注预览";
+        badge-text: AppState.preview-ready
+            ? (AppState.preview-orig-width + " × " + AppState.preview-orig-height + " px")
+            : (AppState.preview-loading ? "解码中…" : "等待采样");
+        badge-tone: AppState.preview-ready ? "accent" : (AppState.preview-error ? "warn" : "muted");
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 10px;
+
+                ActionButton {
+                    label: "截取客户区画面";
+                    shortcut: AppState.active-hotkey-capture;
+                    variant: "primary";
+                    clicked => { AppState.capture-frame(); }
+                }
+
+                ActionButton {
+                    label: "打开模板目录";
+                    variant: "secondary";
+                    clicked => { AppState.open-template-dir(); }
+                }
+
+                ActionButton {
+                    label: "重新加载模板";
+                    variant: "secondary";
+                    clicked => { AppState.reload-templates(); }
+                }
+            }
+
+            if AppState.preview-ready: HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+
+                Text {
+                    text: "标注层";
+                    font-size: 12px;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    ToggleSwitch {
+                        checked <=> AppState.preview-show-overlay;
+                    }
+                }
+            }
+        }
+
+        if !AppState.preview-has-path: Rectangle {
+            height: 112px;
+            border-radius: Theme.radius-tile;
+            background: Theme.bg-terminal;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                padding: 16px;
+
+                Text {
+                    text: "尚无采样截图";
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "点击「截取客户区画面」或按下 " + AppState.active-hotkey-capture + " 后，这里将展示无损缩略图、微信顶栏边界与实时像素坐标。";
+                    font-size: 12px;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if AppState.preview-has-path: VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 10px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: AppState.preview-path;
+                    font-family: Theme.mono-font;
+                    font-size: 11.5px;
+                    color: Theme.text-secondary;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+
+                if AppState.preview-ready: StatusPill {
+                    text: AppState.preview-chrome-top > 0
+                        ? ("PNG 无损 · 顶栏 " + AppState.preview-chrome-top + " px")
+                        : "PNG 无损 · 纯游戏画布";
+                    tone: "accent";
+                }
+            }
+
+            if AppState.preview-loading: Rectangle {
+                height: 80px;
+                border-radius: Theme.radius-tile;
+                background: Theme.bg-terminal;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                Text {
+                    text: "正在后台生成无损缩略图与画布标注…";
+                    font-size: 12.5px;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if AppState.preview-error: Rectangle {
+                border-radius: Theme.radius-tile;
+                background: Theme.warn-soft;
+                border-width: 1px;
+                border-color: Theme.warn-border;
+
+                HorizontalLayout {
+                    padding: 12px;
+                    Text {
+                        text: "未能读取预览；请检查原图文件是否有效。";
+                        font-size: 12.5px;
+                        color: Theme.warn;
+                    }
+                }
+            }
+
+            if AppState.preview-ready: preview-box := Rectangle {
+                property <length> max-preview-w: max(120px, self.width - 24px);
+                property <float> preview-scale: AppState.preview-thumb-width > 0
+                    ? min(1.0, max-preview-w / (AppState.preview-thumb-width * 1px))
+                    : 1.0;
+
+                border-radius: Theme.radius-tile;
+                background: Theme.bg-terminal;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    alignment: center;
+
+                    // Centered preview canvas with annotation overlay
+                    HorizontalLayout {
+                        alignment: center;
+
+                        preview-frame := Rectangle {
+                            width: AppState.preview-thumb-width * 1px * preview-box.preview-scale;
+                            height: AppState.preview-thumb-height * 1px * preview-box.preview-scale;
+                            border-radius: 8px;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            clip: true;
+
+                            Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: AppState.preview-image;
+                                image-fit: contain;
+                            }
+
+                            // 3x3 alignment guide grid
+                            if AppState.preview-show-overlay: Rectangle {
+                                x: parent.width * 0.333;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: #ffffff38;
+                            }
+                            if AppState.preview-show-overlay: Rectangle {
+                                x: parent.width * 0.666;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: #ffffff38;
+                            }
+                            if AppState.preview-show-overlay: Rectangle {
+                                x: 0px;
+                                y: parent.height * 0.333;
+                                width: parent.width;
+                                height: 1px;
+                                background: #ffffff38;
+                            }
+                            if AppState.preview-show-overlay: Rectangle {
+                                x: 0px;
+                                y: parent.height * 0.666;
+                                width: parent.width;
+                                height: 1px;
+                                background: #ffffff38;
+                            }
+
+                            // Detected WeChat white chrome boundary line
+                            if AppState.preview-show-overlay && AppState.preview-chrome-top > 0 && AppState.preview-orig-height > 0: Rectangle {
+                                x: 0px;
+                                y: parent.height * (AppState.preview-chrome-top / AppState.preview-orig-height);
+                                width: parent.width;
+                                height: 2px;
+                                background: Theme.warn;
+                            }
+
+                            if AppState.preview-show-overlay && AppState.preview-chrome-top > 0 && AppState.preview-orig-height > 0: Rectangle {
+                                x: 6px;
+                                y: parent.height * (AppState.preview-chrome-top / AppState.preview-orig-height) + 4px;
+                                height: 18px;
+                                border-radius: 4px;
+                                background: #1a1f1cd0;
+                                border-width: 1px;
+                                border-color: Theme.warn;
+
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    Text {
+                                        text: "白栏 y=" + AppState.preview-chrome-top + "px";
+                                        font-family: Theme.mono-font;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        color: #ffd599;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            // Interactive crosshair when hovering
+                            if AppState.preview-show-overlay && preview-ta.has-hover: Rectangle {
+                                x: preview-ta.mouse-x;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: #72cc97bb;
+                            }
+
+                            if AppState.preview-show-overlay && preview-ta.has-hover: Rectangle {
+                                x: 0px;
+                                y: preview-ta.mouse-y;
+                                width: parent.width;
+                                height: 1px;
+                                background: #72cc97bb;
+                            }
+
+                            preview-ta := TouchArea {
+                                mouse-cursor: crosshair;
+                                moved => {
+                                    root.cursor-inside = self.has-hover;
+                                    if (preview-frame.width > 0px && preview-frame.height > 0px) {
+                                        root.cursor-client-x = clamp(
+                                            round(self.mouse-x / preview-frame.width * AppState.preview-orig-width),
+                                            0,
+                                            AppState.preview-orig-width
+                                        );
+                                        root.cursor-client-y = clamp(
+                                            round(self.mouse-y / preview-frame.height * AppState.preview-orig-height),
+                                            0,
+                                            AppState.preview-orig-height
+                                        );
+                                        root.cursor-pct-x = clamp(
+                                            round(self.mouse-x / preview-frame.width * 100),
+                                            0,
+                                            100
+                                        );
+                                        root.cursor-pct-y = clamp(
+                                            round(self.mouse-y / preview-frame.height * 100),
+                                            0,
+                                            100
+                                        );
+                                    }
+                                }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.cancel) {
+                                        root.cursor-inside = false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live annotation telemetry strip
+                    HorizontalLayout {
+                        alignment: space-between;
+                        spacing: 10px;
+
+                        Text {
+                            text: "原图 " + AppState.preview-orig-width + " × " + AppState.preview-orig-height + " px  ·  游戏画布 "
+                                + AppState.preview-orig-width + " × "
+                                + max(0, AppState.preview-orig-height - AppState.preview-chrome-top) + " px";
+                            font-family: Theme.mono-font;
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                        }
+
+                        Text {
+                            text: root.cursor-inside && preview-ta.has-hover
+                                ? ("光标客户区 (" + root.cursor-client-x + ", " + root.cursor-client-y + ")  ·  ("
+                                    + root.cursor-pct-x + "%, " + root.cursor-pct-y + "%)")
+                                : "悬停在缩略图上查看实时坐标";
+                            font-family: Theme.mono-font;
+                            font-size: 11px;
+                            color: root.cursor-inside && preview-ta.has-hover ? Theme.accent : Theme.text-muted;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Template Source & Calibration
+    SurfaceCard {
+        title: "模板来源与校准";
+
+        LabeledInput {
+            label: "清单文件";
+            placeholder: "assets/templates/manifest.toml";
+            monospace: true;
+            value <=> AppState.draft-manifest-path;
+            edited(_) => { AppState.draft-edited(); }
+        }
+
+        LabeledInput {
+            label: "本地覆盖目录";
+            placeholder: "assets/templates_override";
+            monospace: true;
+            value <=> AppState.draft-override-dir;
+            edited(_) => { AppState.draft-edited(); }
+        }
+
+        ToggleRow {
+            label: "根据客户区尺寸进行多尺度校准";
+            description: "当游戏客户区尺寸与基准分辨率不同时，按比例缩放模板并校准匹配区域";
+            checked <=> AppState.draft-calibration-enabled;
+            toggled(_) => { AppState.draft-edited(); }
+        }
+    }
+
+    // 3. Engine Template Manifest Overview & List
+    SurfaceCard {
+        title: "引擎中的模板清单";
+        badge-text: AppState.templates-total == 0 ? "未加载"
+            : AppState.templates-missing == 0
+                ? ("全部就绪 " + AppState.templates-ready + " / " + AppState.templates-total)
+                : ("就绪 " + AppState.templates-ready + " / " + AppState.templates-total + " · 缺失 " + AppState.templates-missing);
+        badge-tone: AppState.templates-total == 0 ? "muted"
+            : AppState.templates-missing == 0 ? "accent" : "warn";
+        badge-dot: AppState.templates-total > 0;
+
+        if AppState.templates-total == 0: Text {
+            text: "尚无清单数据。请检查路径后重新加载，错误会显示在日志中。";
+            font-size: 12.5px;
+            color: Theme.text-muted;
+            wrap: word-wrap;
+        }
+
+        if AppState.templates-total > 0: VerticalLayout {
+            spacing: 6px;
+
+            Text {
+                text: "模板名 · 加载状态 · 锚点 · 匹配阈值 · 免广要求";
+                font-size: 11.5px;
+                color: Theme.text-muted;
+            }
+
+            Rectangle {
+                border-radius: Theme.radius-tile;
+                background: Theme.bg-terminal;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 4px;
+
+                    for row in AppState.templates: Rectangle {
+                        border-radius: 7px;
+                        background: row.missing ? Theme.warn-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: row.missing ? Theme.warn-border : Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 7px;
+                            padding-bottom: 7px;
+                            spacing: 10px;
+
+                            if row.id != "": Rectangle {
+                                width: 62px;
+                                height: 20px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 5px;
+                                background: row.missing ? Theme.warn-soft : Theme.accent-soft;
+                                border-width: 1px;
+                                border-color: row.missing ? Theme.warn-border : Theme.accent-border;
+
+                                Text {
+                                    text: row.state;
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    color: row.missing ? Theme.warn : Theme.accent;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if row.id != "": Text {
+                                horizontal-stretch: 2;
+                                text: row.id;
+                                font-family: Theme.mono-font;
+                                font-size: 12px;
+                                font-weight: 700;
+                                color: row.missing ? Theme.warn : Theme.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            if row.id != "": Text {
+                                horizontal-stretch: 1;
+                                text: row.anchor;
+                                font-family: Theme.mono-font;
+                                font-size: 11.5px;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
+                            }
+
+                            if row.id != "": Text {
+                                width: 78px;
+                                text: row.threshold;
+                                font-family: Theme.mono-font;
+                                font-size: 11.5px;
+                                color: Theme.text-secondary;
+                                vertical-alignment: center;
+                            }
+
+                            if row.id != "": StatusPill {
+                                text: row.ad-free ? "需免广告" : "通用";
+                                tone: row.ad-free ? "warn" : "muted";
+                            }
+
+                            if row.id == "": Text {
+                                horizontal-stretch: 1;
+                                text: row.raw;
+                                font-size: 12px;
+                                color: row.missing ? Theme.warn : Theme.text-primary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

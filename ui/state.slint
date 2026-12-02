@@ -1,0 +1,138 @@
+import { LogEntry, TemplateRow } from "types.slint";
+
+export global AppState {
+    // Navigation: 0 = Dashboard, 1 = Features, 2 = Settings, 3 = Templates
+    in-out property <int> active-page: 0;
+
+    // Engine live state
+    in-out property <bool> running: false;
+    in-out property <bool> exiting: false;
+    in-out property <bool> disconnected: false;
+    in-out property <bool> dirty: false;
+    in-out property <bool> config-on-disk: false;
+    in-out property <string> config-display-path: "";
+
+    // Active runtime summary badges
+    in-out property <bool> active-ad-free: false;
+    in-out property <string> active-upgrade-tag: "升级：持续长按";
+    in-out property <bool> active-travel-enabled: true;
+    in-out property <string> active-hotkey-toggle: "F8";
+    in-out property <string> active-hotkey-exit: "F9";
+    in-out property <string> active-hotkey-capture: "F10";
+
+    // Window & run telemetry
+    in-out property <string> window-line-1: "等待窗口信息…";
+    in-out property <string> window-line-2: "";
+    in-out property <bool> window-locked: false;
+    in-out property <string> scans-text: "0";
+    in-out property <string> actions-text: "0";
+    in-out property <int> templates-ready: 0;
+    in-out property <int> templates-missing: 0;
+    in-out property <int> templates-total: 0;
+
+    // Logs & templates models
+    in-out property <[LogEntry]> logs;
+    in-out property <int> log-count: 0;
+    in-out property <int> log-revision: 0;
+    in-out property <[TemplateRow]> templates;
+
+    // Notice banner
+    in-out property <bool> notice-visible: false;
+    in-out property <bool> notice-warning: false;
+    in-out property <string> notice-text: "";
+
+    // Capture preview & annotation overlay
+    in-out property <bool> preview-has-path: false;
+    in-out property <string> preview-path: "";
+    in-out property <bool> preview-loading: false;
+    in-out property <bool> preview-error: false;
+    in-out property <bool> preview-ready: false;
+    in-out property <image> preview-image;
+    in-out property <int> preview-orig-width: 0;
+    in-out property <int> preview-orig-height: 0;
+    in-out property <int> preview-thumb-width: 0;
+    in-out property <int> preview-thumb-height: 0;
+    in-out property <int> preview-chrome-top: 0;
+    in-out property <bool> preview-show-overlay: true;
+
+    // Draft config: Privileges & Features
+    in-out property <bool> draft-ad-free-pass: false;
+    in-out property <bool> draft-auto-upgrade: true;
+    in-out property <bool> draft-auto-recipe-upgrade: true;
+    in-out property <bool> draft-auto-collect-dishes: true;
+    in-out property <bool> draft-auto-daily-tasks: true;
+    in-out property <bool> draft-auto-random-events: true;
+    in-out property <bool> draft-auto-popup-recovery: true;
+
+    // Draft config: Upgrade
+    in-out property <bool> draft-upgrade-long-press: true;
+    in-out property <int> draft-long-press-min-ms: 450;
+    in-out property <string> draft-upgrade-cooldown-ms: "1600";
+
+    // Draft config: Daily tasks
+    in-out property <bool> draft-task-daily-mission: true;
+    in-out property <bool> draft-task-achievement: true;
+    in-out property <bool> draft-task-mail-or-gift: true;
+    in-out property <bool> draft-task-travel-agency: true;
+
+    // Draft config: Random events
+    in-out property <bool> draft-event-hot-air-balloon: true;
+    in-out property <bool> draft-event-cat-gift: true;
+    in-out property <bool> draft-event-cat-play: true;
+    in-out property <bool> draft-event-camera-mission: true;
+    in-out property <bool> draft-event-cat-feed: true;
+    in-out property <bool> draft-event-recipe-bubble: true;
+    in-out property <bool> draft-event-frog-prince: false;
+    in-out property <bool> draft-event-butterfly: false;
+    in-out property <bool> draft-event-event-snail: false;
+    in-out property <bool> draft-event-offline-reward: false;
+    in-out property <bool> draft-event-jar-fairy: false;
+    in-out property <bool> draft-event-double-reward: false;
+
+    // Draft config: Anti-detect
+    in-out property <string> draft-scan-min-ms: "800";
+    in-out property <string> draft-scan-max-ms: "1500";
+    in-out property <int> draft-click-margin-pct: 18;
+    in-out property <bool> draft-smooth-move: true;
+    in-out property <string> draft-smooth-move-steps: "5";
+    in-out property <bool> draft-micro-break-enabled: true;
+    in-out property <string> draft-micro-break-interval-secs: "300";
+    in-out property <string> draft-micro-break-min-ms: "2200";
+    in-out property <string> draft-micro-break-max-ms: "5500";
+
+    // Draft config: Window & Hotkeys
+    in-out property <string> draft-window-process: "WeChatAppEx";
+    in-out property <string> draft-window-title: "猫咪和汤";
+    in-out property <string> draft-window-class: "";
+    in-out property <bool> draft-window-require-fg: true;
+    in-out property <bool> draft-window-auto-resize: false;
+    in-out property <string> draft-window-target-w: "720";
+    in-out property <string> draft-window-target-h: "1280";
+    in-out property <string> draft-hotkey-toggle: "F8";
+    in-out property <string> draft-hotkey-exit: "F9";
+    in-out property <string> draft-hotkey-capture: "F10";
+
+    // Draft config: Templates
+    in-out property <string> draft-manifest-path: "assets/templates/manifest.toml";
+    in-out property <string> draft-override-dir: "assets/templates_override";
+    in-out property <bool> draft-calibration-enabled: true;
+
+    // Actions & callbacks handled in Rust
+    callback page-selected(int);
+    callback toggle-running();
+    callback safe-exit();
+    callback refresh-window();
+    callback capture-frame();
+    callback open-template-dir();
+    callback reload-templates();
+    callback clear-logs();
+    callback dismiss-notice();
+    callback save-config();
+    callback reload-config();
+    callback reset-defaults();
+    callback toggle-theme();
+
+    // Draft mutation notification
+    callback draft-edited();
+    callback nudge-number(string, int);
+}

@@ -1,0 +1,381 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import { LogEntry, TemplateRow } from "types.slint";
+import {
+    ActionButton,
+    CatEmblem,
+    NavButton,
+    StatusPill,
+} from "components.slint";
+import { DashboardPage } from "dashboard.slint";
+import { FeaturesPage } from "features.slint";
+import { SettingsPage } from "settings.slint";
+import { TemplatesPage } from "templates.slint";
+
+export { Theme, AppState, LogEntry, TemplateRow }
+
+export component AppWindow inherits Window {
+    title: "AutoLadle · 猫咪和汤";
+    default-font-family: Theme.ui-font;
+    background: Theme.bg-canvas;
+    preferred-width: 1080px;
+    preferred-height: 760px;
+    min-width: 880px;
+    min-height: 560px;
+
+    HorizontalLayout {
+        // Left compact navigation rail
+        Rectangle {
+            width: 224px;
+            background: Theme.bg-sidebar;
+
+            // Right hairline divider
+            Rectangle {
+                x: parent.width - 1px;
+                y: 0px;
+                width: 1px;
+                height: parent.height;
+                background: Theme.border-subtle;
+            }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 14px;
+
+                // Brand header
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    CatEmblem { size: 38px; }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+
+                        Text {
+                            text: "AutoLadle";
+                            font-size: 17px;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                        }
+
+                        Text {
+                            text: "猫咪和汤 · 视觉助手";
+                            font-size: 11px;
+                            color: Theme.text-muted;
+                        }
+                    }
+                }
+
+                // Live status summary capsule card
+                Rectangle {
+                    border-radius: 12px;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: AppState.running ? Theme.accent-border : Theme.border-subtle;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            StatusPill {
+                                text: AppState.disconnected ? "已断开"
+                                    : AppState.exiting ? "正在退出"
+                                    : AppState.running ? "运行中"
+                                    : "已暂停";
+                                tone: AppState.disconnected ? "danger"
+                                    : AppState.exiting ? "warn"
+                                    : AppState.running ? "accent"
+                                    : "muted";
+                                show-dot: true;
+                                filled-dot: AppState.running || AppState.disconnected || AppState.exiting;
+                            }
+
+                            Text {
+                                text: AppState.active-hotkey-toggle;
+                                font-family: Theme.mono-font;
+                                font-size: 11px;
+                                font-weight: 700;
+                                color: Theme.text-muted;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: AppState.running
+                                ? "引擎正在按设定节奏巡检画面"
+                                : "空闲待命 · 零后台空转";
+                            font-size: 11px;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Navigation items
+                VerticalLayout {
+                    spacing: 4px;
+
+                    NavButton {
+                        label: "控制台";
+                        icon-commands: "M 3 13 L 10 13 L 10 3 L 3 3 Z M 14 21 L 21 21 L 21 11 L 14 11 Z M 14 3 L 14 7 L 21 7 L 21 3 Z M 3 21 L 10 21 L 10 17 L 3 17 Z";
+                        active: AppState.active-page == 0;
+                        show-badge-dot: AppState.running;
+                        clicked => {
+                            AppState.page-selected(0);
+                            workspace-scroll.content-y = 0px;
+                        }
+                    }
+
+                    NavButton {
+                        label: "功能与特权";
+                        icon-commands: "M 12 2 L 15 9 L 22 9.5 L 16.5 14.2 L 18.2 21 L 12 17.3 L 5.8 21 L 7.5 14.2 L 2 9.5 L 9 9 Z";
+                        active: AppState.active-page == 1;
+                        show-badge-dot: AppState.dirty;
+                        badge-warn: true;
+                        clicked => {
+                            AppState.page-selected(1);
+                            workspace-scroll.content-y = 0px;
+                        }
+                    }
+
+                    NavButton {
+                        label: "防检测与窗口";
+                        icon-commands: "M 12 3 L 20 6.5 L 20 12.5 C 20 17 16.5 20 12 21.5 C 7.5 20 4 17 4 12.5 L 4 6.5 Z";
+                        active: AppState.active-page == 2;
+                        show-badge-dot: AppState.dirty;
+                        badge-warn: true;
+                        clicked => {
+                            AppState.page-selected(2);
+                            workspace-scroll.content-y = 0px;
+                        }
+                    }
+
+                    NavButton {
+                        label: "模板与采样";
+                        icon-commands: "M 4 6 L 20 6 L 20 18 L 4 18 Z M 8.5 10.5 A 1.5 1.5 0 1 0 8.51 10.5 M 4 16 L 9 11.5 L 13 15 L 16 12.5 L 20 16";
+                        active: AppState.active-page == 3;
+                        show-badge-dot: AppState.templates-missing > 0;
+                        badge-warn: true;
+                        clicked => {
+                            AppState.page-selected(3);
+                            workspace-scroll.content-y = 0px;
+                        }
+                    }
+                }
+
+                if AppState.dirty: StatusPill {
+                    text: "草稿有未保存修改";
+                    tone: "warn";
+                    show-dot: true;
+                }
+
+                // Spacer pushes theme switcher to bottom
+                Rectangle { vertical-stretch: 1; }
+
+                // Theme toggle button
+                Rectangle {
+                    height: 38px;
+                    border-radius: 10px;
+                    background: theme-ta.has-hover ? Theme.bg-surface-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    animate background { duration: 130ms; }
+
+                    theme-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppState.toggle-theme(); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 9px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Path {
+                                width: 15px;
+                                height: 15px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                stroke: Theme.accent;
+                                stroke-width: 2px;
+                                commands: Theme.dark-mode
+                                    ? "M 12 4 L 12 2 M 12 22 L 12 20 M 4 12 L 2 12 M 22 12 L 20 12 M 6.3 6.3 L 4.9 4.9 M 19.1 19.1 L 17.7 17.7 M 17.7 6.3 L 19.1 4.9 M 4.9 19.1 L 6.3 17.7 M 12 8 A 4 4 0 1 0 12.01 8"
+                                    : "M 20 14.5 A 8 8 0 1 1 9.5 4 A 6.5 6.5 0 0 0 20 14.5 Z";
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: Theme.dark-mode ? "切换浅色主题" : "切换深色主题";
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "AutoLadle v0.1 · Slint 原生前端";
+                    font-size: 10.5px;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Right column: scrollable workspace + sticky footer
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            workspace-scroll := ScrollView {
+                vertical-stretch: 1;
+                content-height: page-container.preferred-height;
+
+                page-container := VerticalLayout {
+                    width: workspace-scroll.visible-width;
+                    padding-left: 26px;
+                    padding-right: 26px;
+                    padding-top: 22px;
+                    padding-bottom: 24px;
+
+                    if AppState.active-page == 0: DashboardPage {
+                        log-revision: AppState.log-revision;
+                    }
+                    if AppState.active-page == 1: FeaturesPage { }
+                    if AppState.active-page == 2: SettingsPage { }
+                    if AppState.active-page == 3: TemplatesPage { }
+                }
+            }
+
+            // Sticky footer bar
+            Rectangle {
+                background: Theme.bg-card;
+
+                // Top divider
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+
+                VerticalLayout {
+                    padding-left: 22px;
+                    padding-right: 22px;
+                    padding-top: 10px;
+                    padding-bottom: 10px;
+                    spacing: 8px;
+
+                    // Dismissible notice bar
+                    if AppState.notice-visible: Rectangle {
+                        border-radius: 8px;
+                        background: AppState.notice-warning ? Theme.warn-soft : Theme.accent-soft;
+                        border-width: 1px;
+                        border-color: AppState.notice-warning ? Theme.warn-border : Theme.accent-border;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 10px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: AppState.notice-text;
+                                font-size: 12px;
+                                font-weight: 500;
+                                color: AppState.notice-warning ? Theme.warn : Theme.accent;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+
+                            ActionButton {
+                                label: "收起";
+                                variant: "subtle";
+                                compact: true;
+                                clicked => { AppState.dismiss-notice(); }
+                            }
+                        }
+                    }
+
+                    // Bottom path & config controls
+                    HorizontalLayout {
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                Text {
+                                    text: AppState.config-on-disk ? "配置文件" : "默认配置（尚未写入文件）";
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    color: Theme.text-secondary;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: AppState.dirty ? "· 草稿已修改（待保存）" : "· 草稿已同步";
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: AppState.dirty ? Theme.warn : Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: AppState.config-display-path;
+                                font-family: Theme.mono-font;
+                                font-size: 11px;
+                                color: Theme.text-muted;
+                                overflow: elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            ActionButton {
+                                label: "恢复默认";
+                                variant: "subtle";
+                                compact: true;
+                                clicked => { AppState.reset-defaults(); }
+                            }
+
+                            ActionButton {
+                                label: "重新加载";
+                                variant: "secondary";
+                                compact: true;
+                                clicked => { AppState.reload-config(); }
+                            }
+
+                            ActionButton {
+                                label: "保存并热更新";
+                                variant: AppState.dirty ? "primary" : "secondary";
+                                compact: true;
+                                clicked => { AppState.save-config(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

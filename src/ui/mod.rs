@@ -1,80 +1,75 @@
-//! Event-driven native console. The draft belongs to egui; only explicit commands
-//! cross into the worker. No timers, polling threads or background screenshot loop here.
-mod editor;
+//! Event-driven native Slint console. The UI draft lives on the main thread; only explicit
+//! commands cross into the worker. Zero timers, polling threads, or background capture loops.
+mod binding;
+mod fonts;
 mod samples;
-mod style;
 
 use std::{
-    collections::VecDeque,
+    cell::RefCell,
     path::{Path, PathBuf},
-    sync::mpsc::TryRecvError,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::TryRecvError,
+    },
     time::Instant,
 };
 
 use crate::{
-    config::{AppConfig, UpgradeMode},
+    config::AppConfig,
     engine::worker::{Command, Event, Runtime},
     error::{AppError, Result},
 };
-use eframe::egui::{self, Context, Frame, Margin, RichText, Ui, ViewportCommand};
-use style::{
-    accent, accent_surface, card, heading, muted_surface, pill, primary_button, subtle_stroke,
-    surface_tile, warn_surface,
-};
+use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
-/// Launch the native OpenGL UI. The worker always starts paused.
-pub fn launch(config: AppConfig, path: PathBuf) -> Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1020.0, 780.0])
-            .with_min_inner_size([560.0, 440.0]),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
-    };
-    eframe::run_native(
-        "AutoLadle · 猫咪和汤",
-        options,
-        Box::new(move |cc| Ok(Box::new(Console::new(&cc.egui_ctx, config, path)?))),
-    )
-    .map_err(|err| AppError::Ui(err.to_string()))
+#[expect(
+    missing_debug_implementations,
+    unreachable_pub,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::todo,
+    clippy::clone_on_ref_ptr,
+    clippy::let_underscore_must_use,
+    clippy::let_underscore_untyped,
+    reason = "slint-build codegen only suppresses clippy::{all,pedantic,nursery}"
+)]
+mod generated {
+    slint::include_modules!();
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Page {
-    Dashboard,
-    Features,
-    Settings,
-    Templates,
-}
-
-struct Line {
-    at: u64,
-    warning: bool,
-    text: String,
-}
+use generated::{AppState, AppWindow, LogEntry, TemplateRow, Theme};
 
 const LOG_LIMIT: usize = 200;
-struct Console {
-    draft: AppConfig,
-    active: AppConfig,
-    path: PathBuf,
-    display_path: String,
-    config_on_disk: bool,
-    runtime: Runtime,
-    page: Page,
-    dirty: bool,
-    dark: bool,
-    running: bool,
-    exiting: bool,
-    disconnected: bool,
-    window: String,
-    scans: u64,
-    actions: u64,
-    start: Instant,
-    lines: VecDeque<Line>,
-    notice: Option<(bool, String)>,
-    templates: Vec<String>,
-    samples: samples::Samples,
+
+thread_local! {
+    static EVENT_PUMP: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+struct PumpGuard;
+
+impl Drop for PumpGuard {
+    fn drop(&mut self) {
+        EVENT_PUMP.with(|slot| {
+            *slot.borrow_mut() = None;
+        });
+    }
+}
+
+fn schedule_pump(scheduled: &Arc<AtomicBool>) {
+    if !scheduled.swap(true, Ordering::AcqRel) {
+        let flag = Arc::clone(scheduled);
+        if let Err(err) = slint::invoke_from_event_loop(move || {
+            flag.store(false, Ordering::Release);
+            let pump = EVENT_PUMP.with(|slot| slot.borrow().as_ref().map(Rc::clone));
+            if let Some(callback) = pump {
+                callback();
+            }
+        }) {
+            scheduled.store(false, Ordering::Release);
+            tracing::debug!("事件循环未接收唤醒：{err}");
+        }
+    }
 }
 
 fn resolve_display_path(path: &Path) -> String {
@@ -84,70 +79,116 @@ fn resolve_display_path(path: &Path) -> String {
     }
 }
 
+struct Console {
+    window: AppWindow,
+    draft_base: AppConfig,
+    active: AppConfig,
+    path: PathBuf,
+    display_path: String,
+    config_on_disk: bool,
+    runtime: Runtime,
+    wake_scheduled: Arc<AtomicBool>,
+    active_page: i32,
+    dirty: bool,
+    running: bool,
+    exiting: bool,
+    disconnected: bool,
+    start: Instant,
+    log_model: Rc<VecModel<LogEntry>>,
+    log_revision: i32,
+    template_model: Rc<VecModel<TemplateRow>>,
+    samples: samples::Samples,
+}
+
 impl Console {
-    fn new(ctx: &Context, config: AppConfig, path: PathBuf) -> Result<Self> {
-        style::install_fonts(ctx);
-        style::theme(ctx, false);
-        let notifier = ctx.clone();
-        let runtime = Runtime::start(config.clone(), move || notifier.request_repaint())?;
+    fn new(window: AppWindow, config: AppConfig, path: PathBuf) -> Result<Self> {
+        let wake_scheduled = Arc::new(AtomicBool::new(false));
+        let runtime_wake = Arc::clone(&wake_scheduled);
+        let runtime = Runtime::start(config.clone(), move || schedule_pump(&runtime_wake))?;
+
         let display_path = resolve_display_path(&path);
         let config_on_disk = path.is_file();
-        let mut app = Self {
-            draft: config.clone(),
+        let log_model = Rc::new(VecModel::<LogEntry>::default());
+        let template_model = Rc::new(VecModel::<TemplateRow>::default());
+
+        let theme = window.global::<Theme<'_>>();
+        theme.set_ui_font(SharedString::from(fonts::detect_ui_font()));
+        theme.set_mono_font(SharedString::from(fonts::detect_mono_font()));
+        theme.set_dark_mode(false);
+
+        let state = window.global::<AppState<'_>>();
+        state.set_logs(ModelRc::from(Rc::clone(&log_model)));
+        state.set_templates(ModelRc::from(Rc::clone(&template_model)));
+        state.set_config_on_disk(config_on_disk);
+        state.set_config_display_path(SharedString::from(display_path.as_str()));
+        binding::push_active_summary(&state, &config);
+        binding::push_draft_to_ui(&state, &config);
+
+        let mut console = Self {
+            window,
+            draft_base: config.clone(),
             active: config,
             path,
             display_path,
             config_on_disk,
             runtime,
-            page: Page::Dashboard,
+            wake_scheduled,
+            active_page: 0,
             dirty: false,
-            dark: false,
             running: false,
             exiting: false,
             disconnected: false,
-            window: "等待窗口信息…".into(),
-            scans: 0,
-            actions: 0,
             start: Instant::now(),
-            lines: VecDeque::with_capacity(LOG_LIMIT),
-            notice: None,
-            templates: Vec::new(),
-            samples: Default::default(),
+            log_model,
+            log_revision: 0,
+            template_model,
+            samples: samples::Samples::default(),
         };
-        if app.config_on_disk {
-            app.record(
+
+        if console.config_on_disk {
+            console.record(
                 false,
-                format!("工作台已打开（已暂停）。已加载配置：{}", app.display_path),
+                format!(
+                    "工作台已打开（已暂停）。已加载配置：{}",
+                    console.display_path
+                ),
             );
         } else {
-            app.record(
+            console.record(
                 false,
                 format!(
                     "工作台已打开（已暂停）。未找到 {}，当前使用内置默认值。",
-                    app.display_path
+                    console.display_path
                 ),
             );
         }
-        app.send(Command::Refresh);
-        Ok(app)
+        let _sent = console.send(Command::Refresh);
+        Ok(console)
     }
 
     fn record(&mut self, warning: bool, text: String) {
-        if self.lines.len() == LOG_LIMIT {
-            self.lines.pop_front();
+        if self.log_model.row_count() >= LOG_LIMIT {
+            let _dropped = self.log_model.remove(0);
         }
-        self.lines.push_back(Line {
-            at: self.start.elapsed().as_secs(),
+        self.log_model.push(LogEntry {
+            time: SharedString::from(binding::format_elapsed(self.start.elapsed().as_secs())),
             warning,
-            text,
+            text: SharedString::from(text),
         });
+        self.log_revision = self.log_revision.wrapping_add(1);
+        let state = self.window.global::<AppState<'_>>();
+        state.set_log_count(i32::try_from(self.log_model.row_count()).unwrap_or(i32::MAX));
+        state.set_log_revision(self.log_revision);
     }
 
     fn notify(&mut self, warning: bool, text: String) {
         if warning {
             tracing::warn!("{text}");
         }
-        self.notice = Some((warning, text.clone()));
+        let state = self.window.global::<AppState<'_>>();
+        state.set_notice_warning(warning);
+        state.set_notice_text(SharedString::from(text.as_str()));
+        state.set_notice_visible(true);
         self.record(warning, text);
     }
 
@@ -161,86 +202,200 @@ impl Console {
         }
     }
 
-    fn drain(&mut self, ctx: &Context) {
-        if self.disconnected {
-            return;
+    fn set_dirty(&mut self, value: bool) {
+        if self.dirty != value {
+            self.dirty = value;
+            self.window.global::<AppState<'_>>().set_dirty(value);
         }
-        loop {
-            match self.runtime.events.try_recv() {
-                Ok(Event::Running(flag)) => self.running = flag,
-                Ok(Event::Window(info)) => self.window = info,
-                Ok(Event::Stats { scans, actions }) => {
-                    self.scans = scans;
-                    self.actions = actions;
+    }
+
+    fn sync_preview(&self) {
+        let snap = self.samples.snapshot();
+        let state = self.window.global::<AppState<'_>>();
+        state.set_preview_has_path(snap.has_path);
+        state.set_preview_path(SharedString::from(snap.path_text));
+        state.set_preview_loading(snap.loading);
+        state.set_preview_error(snap.error);
+        if let Some(preview) = snap.ready {
+            state.set_preview_image(preview.image);
+            state.set_preview_orig_width(i32::try_from(preview.original.0).unwrap_or(0));
+            state.set_preview_orig_height(i32::try_from(preview.original.1).unwrap_or(0));
+            state.set_preview_thumb_width(i32::try_from(preview.thumb_size.0).unwrap_or(0));
+            state.set_preview_thumb_height(i32::try_from(preview.thumb_size.1).unwrap_or(0));
+            state.set_preview_chrome_top(i32::try_from(preview.chrome_top_px).unwrap_or(0));
+            state.set_preview_ready(true);
+        } else {
+            state.set_preview_image(Image::default());
+            state.set_preview_orig_width(0);
+            state.set_preview_orig_height(0);
+            state.set_preview_thumb_width(0);
+            state.set_preview_thumb_height(0);
+            state.set_preview_chrome_top(0);
+            state.set_preview_ready(false);
+        }
+    }
+
+    fn poll_samples(&mut self) {
+        let on_templates = self.active_page == 3;
+        match self
+            .samples
+            .poll(on_templates, &self.wake_scheduled, schedule_pump)
+        {
+            Ok(changed) => {
+                if changed {
+                    self.sync_preview();
                 }
-                Ok(Event::Log { warning, text }) => {
-                    if warning {
-                        self.notice = Some((true, text.clone()));
-                    }
-                    self.record(warning, text);
-                }
-                Ok(Event::Templates(items)) => self.templates = items,
-                Ok(Event::Captured(path)) => {
-                    self.notify(false, format!("已保存客户区截图：{}", path.display()));
-                    self.samples.captured(path);
-                }
-                Ok(Event::Exited) => {
-                    self.disconnected = true;
-                    self.running = false;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                    break;
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    self.disconnected = true;
-                    self.running = false;
-                    self.notify(true, "引擎事件通道已断开，请关闭后重新启动应用。".into());
-                    if self.exiting {
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
-                    }
-                    break;
-                }
+            }
+            Err(err) => {
+                self.sync_preview();
+                self.notify(true, format!("截图预览失败：{err}"));
             }
         }
     }
 
-    fn exit(&mut self, ctx: &Context) {
-        if self.disconnected {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
-        } else if !self.exiting {
-            self.exiting = self.send(Command::Exit);
+    fn drain(&mut self) -> bool {
+        let mut should_quit = false;
+        if !self.disconnected {
+            loop {
+                match self.runtime.events.try_recv() {
+                    Ok(Event::Running(flag)) => {
+                        self.running = flag;
+                        self.window.global::<AppState<'_>>().set_running(flag);
+                    }
+                    Ok(Event::Window(info)) => {
+                        let (line1, line2, locked) = binding::split_window_info(&info);
+                        let state = self.window.global::<AppState<'_>>();
+                        state.set_window_line_1(SharedString::from(line1));
+                        state.set_window_line_2(SharedString::from(line2));
+                        state.set_window_locked(locked);
+                    }
+                    Ok(Event::Stats { scans, actions }) => {
+                        let state = self.window.global::<AppState<'_>>();
+                        state.set_scans_text(SharedString::from(scans.to_string()));
+                        state.set_actions_text(SharedString::from(actions.to_string()));
+                    }
+                    Ok(Event::Log { warning, text }) => {
+                        if warning {
+                            let state = self.window.global::<AppState<'_>>();
+                            state.set_notice_warning(true);
+                            state.set_notice_text(SharedString::from(text.as_str()));
+                            state.set_notice_visible(true);
+                        }
+                        self.record(warning, text);
+                    }
+                    Ok(Event::Templates(items)) => {
+                        let rows: Vec<TemplateRow> = items
+                            .iter()
+                            .map(|s| binding::parse_template_row(s))
+                            .collect();
+                        let missing = rows.iter().filter(|r| r.missing).count();
+                        let total = rows.len();
+                        let ready = total.saturating_sub(missing);
+                        self.template_model.set_vec(rows);
+                        let state = self.window.global::<AppState<'_>>();
+                        state.set_templates_ready(i32::try_from(ready).unwrap_or(0));
+                        state.set_templates_missing(i32::try_from(missing).unwrap_or(0));
+                        state.set_templates_total(i32::try_from(total).unwrap_or(0));
+                    }
+                    Ok(Event::Captured(path)) => {
+                        self.notify(false, format!("已保存客户区截图：{}", path.display()));
+                        self.samples.captured(path);
+                        self.sync_preview();
+                    }
+                    Ok(Event::Exited) => {
+                        self.disconnected = true;
+                        self.running = false;
+                        let state = self.window.global::<AppState<'_>>();
+                        state.set_disconnected(true);
+                        state.set_running(false);
+                        should_quit = true;
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.disconnected = true;
+                        self.running = false;
+                        let state = self.window.global::<AppState<'_>>();
+                        state.set_disconnected(true);
+                        state.set_running(false);
+                        self.notify(true, "引擎事件通道已断开，请关闭后重新启动应用。".into());
+                        if self.exiting {
+                            should_quit = true;
+                        }
+                        break;
+                    }
+                }
+            }
         }
+        self.poll_samples();
+        should_quit
     }
 
-    fn save(&mut self) {
-        if let Err(err) = self
-            .draft
-            .validate()
-            .and_then(|()| self.draft.save(&self.path))
-        {
+    fn request_exit(&mut self) -> bool {
+        if self.disconnected {
+            return true;
+        }
+        if !self.exiting {
+            if self.send(Command::Exit) {
+                self.exiting = true;
+                self.window.global::<AppState<'_>>().set_exiting(true);
+            } else {
+                self.disconnected = true;
+                self.window.global::<AppState<'_>>().set_disconnected(true);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn save_config(&mut self) {
+        let draft = {
+            let state = self.window.global::<AppState<'_>>();
+            binding::read_draft_from_ui(&state, &self.draft_base)
+        };
+        let cfg = match draft.and_then(|c| c.validate().map(|()| c)) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.notify(true, format!("配置未保存：{err}"));
+                return;
+            }
+        };
+        if let Err(err) = cfg.save(&self.path) {
             self.notify(true, format!("配置未保存：{err}"));
-        } else if self.send(Command::Configure(Box::new(self.draft.clone()))) {
-            self.active = self.draft.clone();
-            self.config_on_disk = true;
-            self.dirty = false;
+            return;
+        }
+        self.config_on_disk = true;
+        self.window
+            .global::<AppState<'_>>()
+            .set_config_on_disk(true);
+        if self.send(Command::Configure(Box::new(cfg.clone()))) {
+            self.draft_base = cfg.clone();
+            self.active = cfg;
+            let state = self.window.global::<AppState<'_>>();
+            binding::push_active_summary(&state, &self.active);
+            binding::push_draft_to_ui(&state, &self.draft_base);
+            self.set_dirty(false);
             self.notify(
                 false,
                 format!("配置已保存至 {}，并发送热更新。", self.display_path),
             );
         } else {
-            self.config_on_disk = true;
             self.notify(true, "文件已保存，但引擎未收到热更新命令。".into());
         }
     }
 
-    fn reload(&mut self) {
+    fn reload_config(&mut self) {
         match AppConfig::load(&self.path) {
-            Ok(config) => {
-                if self.send(Command::Configure(Box::new(config.clone()))) {
-                    self.active = config.clone();
-                    self.draft = config;
+            Ok(cfg) => {
+                if self.send(Command::Configure(Box::new(cfg.clone()))) {
+                    self.draft_base = cfg.clone();
+                    self.active = cfg;
                     self.config_on_disk = true;
-                    self.dirty = false;
+                    let state = self.window.global::<AppState<'_>>();
+                    state.set_config_on_disk(true);
+                    binding::push_active_summary(&state, &self.active);
+                    binding::push_draft_to_ui(&state, &self.draft_base);
+                    self.set_dirty(false);
                     self.notify(false, "已从磁盘重新加载，并发送热更新。".into());
                 }
             }
@@ -248,327 +403,217 @@ impl Console {
         }
     }
 
-    fn status_badge(&self, ui: &Ui) -> (&'static str, egui::Color32, egui::Color32) {
-        if self.disconnected {
-            ("已断开", warn_surface(ui), ui.visuals().warn_fg_color)
-        } else if self.exiting {
-            ("正在退出", warn_surface(ui), ui.visuals().warn_fg_color)
-        } else if self.running {
-            ("● 运行中", accent_surface(ui), accent(ui))
-        } else {
-            ("○ 已暂停", muted_surface(ui), ui.visuals().text_color())
-        }
+    fn reset_defaults(&mut self) {
+        self.draft_base = AppConfig::default();
+        let state = self.window.global::<AppState<'_>>();
+        binding::push_draft_to_ui(&state, &self.draft_base);
+        self.set_dirty(true);
+        self.notify(false, "草稿已恢复默认；尚未保存或应用。".into());
     }
 
-    fn engine_card(&mut self, ui: &mut Ui) {
-        card(ui, "引擎控制", |ui| {
-            let (status, bg, fg) = self.status_badge(ui);
-            ui.horizontal_wrapped(|ui| {
-                pill(ui, status, bg, fg);
-                ui.add_enabled_ui(!self.disconnected && !self.exiting, |ui| {
-                    let clicked = if self.running {
-                        ui.button("暂停挂机").clicked()
-                    } else {
-                        primary_button(ui, "启动挂机").clicked()
-                    };
-                    if clicked {
-                        self.send(if self.running {
-                            Command::Pause
-                        } else {
-                            Command::Resume
-                        });
-                    }
-                });
-                if ui.button("安全退出").clicked() {
-                    self.exit(ui.ctx());
-                }
-            });
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                if self.active.privileges.ad_free_pass {
-                    pill(ui, "免广告特权已启用", accent_surface(ui), accent(ui));
-                } else {
-                    pill(
-                        ui,
-                        "免广告未启用",
-                        warn_surface(ui),
-                        ui.visuals().warn_fg_color,
-                    );
-                }
-                let upgrade_tag = match self.active.upgrade.mode {
-                    UpgradeMode::LongPress => "升级: 持续长按",
-                    UpgradeMode::Click => "升级: 单击",
-                };
-                pill(
-                    ui,
-                    upgrade_tag,
-                    muted_surface(ui),
-                    ui.visuals().text_color(),
-                );
-                let travel_tag =
-                    if self.active.features.auto_daily_tasks && self.active.tasks.travel_agency {
-                        "旅行社: 开启"
-                    } else {
-                        "旅行社: 关闭"
-                    };
-                pill(ui, travel_tag, muted_surface(ui), ui.visuals().text_color());
-            });
-            if self.dirty {
-                ui.colored_label(
-                    ui.visuals().warn_fg_color,
-                    "存在未保存草稿；引擎当前仍按上次生效配置运行。",
-                );
-            }
-        });
-    }
-
-    fn window_card(&mut self, ui: &mut Ui) {
-        card(ui, "锁定窗口", |ui| {
-            ui.label(&self.window);
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("刷新窗口").clicked() {
-                    self.send(Command::Refresh);
-                }
-                if ui.button("截取无损画面").clicked() {
-                    self.send(Command::Capture);
-                }
-            });
-            let h = &self.active.hotkeys;
-            ui.weak(format!(
-                "全局快捷键：{} 启停  ·  {} 安全退出  ·  {} 截图",
-                h.toggle_pause, h.safe_exit, h.quick_capture
-            ));
-        });
-    }
-
-    fn dashboard(&mut self, ui: &mut Ui) {
-        heading(
-            ui,
-            "01  /  DASHBOARD",
-            "猫咪厨房控制台",
-            "管理自动化启停、查看当前绑定窗口，并追踪实时视觉决策日志。",
+    fn open_template_dir(&mut self) {
+        let manifest = PathBuf::from(
+            self.window
+                .global::<AppState<'_>>()
+                .get_draft_manifest_path()
+                .as_str(),
         );
-        if ui.available_width() >= 700.0 {
-            ui.columns(2, |cols| {
-                self.engine_card(&mut cols[0]);
-                self.window_card(&mut cols[1]);
-            });
-        } else {
-            self.engine_card(ui);
-            self.window_card(ui);
+        let dir = manifest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if let Err(err) = samples::open_directory(dir) {
+            self.notify(true, format!("无法打开模板目录：{err}"));
         }
-        let missing = self
-            .templates
-            .iter()
-            .filter(|entry| entry.contains("缺失"))
-            .count();
-        let total = self.templates.len();
-        let ready = total.saturating_sub(missing);
-        card(ui, "本次运行概览", |ui| {
-            ui.columns(3, |cols| {
-                let metrics = [
-                    ("视觉扫描次数", self.scans.to_string()),
-                    ("执行输入动作", self.actions.to_string()),
-                    ("模板就绪状态", format!("{ready} / {total}")),
-                ];
-                for (col, (label, value)) in cols.iter_mut().zip(metrics) {
-                    surface_tile(col, |ui| {
-                        ui.weak(label);
-                        ui.label(RichText::new(value).size(22.0).strong().color(accent(ui)));
-                    });
-                }
-            });
-        });
-        card(ui, "实时日志 · 最近 200 条", |ui| {
-            ui.horizontal(|ui| {
-                ui.weak(format!("当前记录 {} 条", self.lines.len()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("清空日志").clicked() {
-                        self.lines.clear();
-                    }
-                });
-            });
-            Frame::new()
-                .fill(ui.visuals().extreme_bg_color)
-                .stroke(subtle_stroke(ui))
-                .corner_radius(8)
-                .inner_margin(Margin::same(10))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("engine-log")
-                        .max_height(210.0)
-                        .stick_to_bottom(true)
-                        .show(ui, |ui| {
-                            if self.lines.is_empty() {
-                                ui.weak("暂无日志。");
-                                return;
-                            }
-                            for line in &self.lines {
-                                let (severity, color) = if line.warning {
-                                    ("警告", ui.visuals().warn_fg_color)
-                                } else {
-                                    ("信息", ui.visuals().text_color())
-                                };
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "+{:02}:{:02}",
-                                            line.at / 60,
-                                            line.at % 60
-                                        ))
-                                        .monospace()
-                                        .weak(),
-                                    );
-                                    ui.label(RichText::new(severity).small().strong().color(
-                                        if line.warning {
-                                            ui.visuals().warn_fg_color
-                                        } else {
-                                            accent(ui)
-                                        },
-                                    ));
-                                    ui.colored_label(color, &line.text);
-                                });
-                            }
-                        });
-                });
+    }
+}
+
+fn close_ui(window: &AppWindow) {
+    if let Err(err) = window.hide() {
+        tracing::warn!("隐藏窗口失败：{err}");
+    }
+    if let Err(err) = slint::quit_event_loop() {
+        tracing::warn!("退出事件循环失败：{err}");
+    }
+}
+
+fn wire_callbacks(window: &AppWindow, console: &Rc<RefCell<Console>>) {
+    let state = window.global::<AppState<'_>>();
+
+    {
+        let app = Rc::clone(console);
+        state.on_page_selected(move |page| {
+            let mut guard = app.borrow_mut();
+            guard.active_page = page;
+            guard.window.global::<AppState<'_>>().set_active_page(page);
+            guard.poll_samples();
         });
     }
 
-    fn nav(&mut self, ctx: &Context) {
-        egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                style::cat_mark(ui);
-                ui.vertical(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("AutoLadle").size(21.0).strong());
-                        ui.weak("猫咪和汤  /  控制台");
-                    });
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .button(if self.dark {
-                            "浅色模式"
-                        } else {
-                            "深色模式"
-                        })
-                        .clicked()
-                    {
-                        self.dark = !self.dark;
-                        style::theme(ctx, self.dark);
-                    }
-                    let (status, bg, fg) = self.status_badge(ui);
-                    pill(ui, status, bg, fg);
-                });
-            });
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for (page, name) in [
-                    (Page::Dashboard, "控制台"),
-                    (Page::Features, "功能与特权"),
-                    (Page::Settings, "防检测与窗口"),
-                    (Page::Templates, "模板与采样"),
-                ] {
-                    ui.selectable_value(&mut self.page, page, name);
-                }
-                if self.dirty {
-                    pill(
-                        ui,
-                        "有未保存修改",
-                        warn_surface(ui),
-                        ui.visuals().warn_fg_color,
-                    );
-                }
-            });
-            ui.add_space(4.0);
+    {
+        let app = Rc::clone(console);
+        state.on_toggle_running(move || {
+            let mut guard = app.borrow_mut();
+            if guard.disconnected || guard.exiting {
+                return;
+            }
+            let cmd = if guard.running {
+                Command::Pause
+            } else {
+                Command::Resume
+            };
+            let _sent = guard.send(cmd);
         });
     }
 
-    fn footer(&mut self, ctx: &Context) {
-        egui::TopBottomPanel::bottom("configuration").show(ctx, |ui| {
-            ui.add_space(4.0);
-            if self.page != Page::Dashboard {
-                ui.horizontal_wrapped(|ui| {
-                    let save_clicked = if self.dirty {
-                        primary_button(ui, "保存并热更新").clicked()
-                    } else {
-                        ui.button("保存并热更新").clicked()
-                    };
-                    if save_clicked {
-                        self.save();
-                    }
-                    if ui
-                        .button("重新加载")
-                        .on_hover_text("从磁盘重新读取配置文件并覆盖当前草稿")
-                        .clicked()
-                    {
-                        self.reload();
-                    }
-                    if ui
-                        .button("恢复默认")
-                        .on_hover_text("仅重置草稿，保存后生效")
-                        .clicked()
-                    {
-                        self.draft = AppConfig::default();
-                        self.dirty = true;
-                        self.notify(false, "草稿已恢复默认；尚未保存或应用。".into());
-                    }
-                    ui.weak(if self.dirty {
-                        "草稿已修改（待保存）"
-                    } else {
-                        "草稿已同步"
-                    });
-                });
+    {
+        let app = Rc::clone(console);
+        let win = window.clone_strong();
+        state.on_safe_exit(move || {
+            if app.borrow_mut().request_exit() {
+                close_ui(&win);
             }
-            ui.horizontal_wrapped(|ui| {
-                let state = if self.config_on_disk {
-                    "配置文件"
-                } else {
-                    "默认配置（尚未写入文件）"
-                };
-                ui.weak(format!("{state}：{}", self.display_path));
-            });
-            if let Some((warning, message)) = &self.notice {
-                let mut dismiss = false;
-                ui.horizontal_wrapped(|ui| {
-                    dismiss = ui.small_button("收起").clicked();
-                    ui.colored_label(
-                        if *warning {
-                            ui.visuals().warn_fg_color
-                        } else {
-                            accent(ui)
-                        },
-                        message,
-                    );
-                });
-                if dismiss {
-                    self.notice = None;
-                }
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_refresh_window(move || {
+            let _sent = app.borrow_mut().send(Command::Refresh);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_capture_frame(move || {
+            let _sent = app.borrow_mut().send(Command::Capture);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_open_template_dir(move || {
+            app.borrow_mut().open_template_dir();
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_reload_templates(move || {
+            let _sent = app.borrow_mut().send(Command::ReloadTemplates);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_clear_logs(move || {
+            let guard = app.borrow_mut();
+            guard.log_model.set_vec(Vec::new());
+            guard.window.global::<AppState<'_>>().set_log_count(0);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_dismiss_notice(move || {
+            app.borrow()
+                .window
+                .global::<AppState<'_>>()
+                .set_notice_visible(false);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_save_config(move || {
+            app.borrow_mut().save_config();
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_reload_config(move || {
+            app.borrow_mut().reload_config();
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_reset_defaults(move || {
+            app.borrow_mut().reset_defaults();
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_toggle_theme(move || {
+            let guard = app.borrow();
+            let theme = guard.window.global::<Theme<'_>>();
+            theme.set_dark_mode(!theme.get_dark_mode());
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_draft_edited(move || {
+            app.borrow_mut().set_dirty(true);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_nudge_number(move |field, delta| {
+            let mut guard = app.borrow_mut();
+            let changed = {
+                let state = guard.window.global::<AppState<'_>>();
+                binding::apply_nudge(&state, &guard.draft_base, field.as_str(), delta)
+            };
+            if changed {
+                guard.set_dirty(true);
             }
-            ui.add_space(3.0);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        let win = window.clone_strong();
+        window.window().on_close_requested(move || {
+            if app.borrow_mut().request_exit() {
+                close_ui(&win);
+                CloseRequestResponse::HideWindow
+            } else {
+                CloseRequestResponse::KeepWindowShown
+            }
         });
     }
 }
 
-impl eframe::App for Console {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        self.drain(ctx);
-        self.nav(ctx);
-        self.footer(ctx);
-        egui::CentralPanel::default().show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt(self.page)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.add_space(6.0);
-                    match self.page {
-                        Page::Dashboard => self.dashboard(ui),
-                        Page::Features => self.dirty |= editor::features(ui, &mut self.draft),
-                        Page::Settings => self.dirty |= editor::settings(ui, &mut self.draft),
-                        Page::Templates => self.template_page(ui),
-                    }
-                });
-        });
+/// Launch the native Slint UI. The worker always starts paused.
+pub fn launch(config: AppConfig, path: PathBuf) -> Result<()> {
+    let window = AppWindow::new().map_err(|err| AppError::Ui(err.to_string()))?;
+    let console = Rc::new(RefCell::new(Console::new(
+        window.clone_strong(),
+        config,
+        path,
+    )?));
+
+    let pump_console = Rc::clone(&console);
+    let pump_window = window.clone_strong();
+    let _pump_guard = PumpGuard;
+    EVENT_PUMP.with(|slot| {
+        *slot.borrow_mut() = Some(Rc::new(move || {
+            if pump_console.borrow_mut().drain() {
+                close_ui(&pump_window);
+            }
+        }));
+    });
+
+    wire_callbacks(&window, &console);
+    // Drain any initial events emitted before the pump was registered.
+    if console.borrow_mut().drain() {
+        close_ui(&window);
+        return Ok(());
     }
+
+    window.run().map_err(|err| AppError::Ui(err.to_string()))
 }

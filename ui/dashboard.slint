@@ -1,0 +1,302 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AppState } from "state.slint";
+import {
+    ActionButton,
+    MetricTile,
+    SectionHeading,
+    StatusPill,
+    SurfaceCard,
+} from "components.slint";
+
+export component DashboardPage inherits VerticalLayout {
+    in property <int> log-revision: AppState.log-revision;
+
+    changed log-revision => {
+        log-scroll.content-y = min(0px, log-scroll.visible-height - log-scroll.content-height);
+    }
+
+    spacing: 16px;
+
+    SectionHeading {
+        eyebrow: "01 / DASHBOARD";
+        title: "猫咪厨房控制台";
+        subtitle: "管理自动化启停、查看当前绑定窗口，并追踪实时视觉决策日志。";
+    }
+
+    // Top 2-column control & window status row
+    HorizontalLayout {
+        spacing: 16px;
+
+        // Left: Engine control card
+        SurfaceCard {
+            horizontal-stretch: 1;
+            title: "引擎控制";
+            badge-text: AppState.disconnected ? "已断开"
+                : AppState.exiting ? "正在退出"
+                : AppState.running ? "运行中"
+                : "已暂停";
+            badge-tone: AppState.disconnected ? "danger"
+                : AppState.exiting ? "warn"
+                : AppState.running ? "accent"
+                : "muted";
+            badge-dot: true;
+            badge-dot-filled: AppState.running || AppState.disconnected || AppState.exiting;
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                ActionButton {
+                    label: AppState.running ? "暂停挂机" : "启动挂机";
+                    shortcut: AppState.active-hotkey-toggle;
+                    variant: AppState.running ? "secondary" : "primary";
+                    enabled: !AppState.disconnected && !AppState.exiting;
+                    clicked => { AppState.toggle-running(); }
+                }
+
+                ActionButton {
+                    label: "安全退出";
+                    shortcut: AppState.active-hotkey-exit;
+                    variant: "danger";
+                    enabled: !AppState.exiting;
+                    clicked => { AppState.safe-exit(); }
+                }
+            }
+
+            // Active policy chips
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                StatusPill {
+                    text: AppState.active-ad-free ? "免广告已启用" : "免广告未启用";
+                    tone: AppState.active-ad-free ? "accent" : "warn";
+                }
+
+                StatusPill {
+                    text: AppState.active-upgrade-tag;
+                    tone: "muted";
+                }
+
+                StatusPill {
+                    text: AppState.active-travel-enabled ? "旅行社：开启" : "旅行社：关闭";
+                    tone: "muted";
+                }
+            }
+
+            if AppState.dirty: Rectangle {
+                border-radius: 8px;
+                background: Theme.warn-soft;
+                border-width: 1px;
+                border-color: Theme.warn-border;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    Text {
+                        text: "存在未保存草稿；引擎当前仍按上次生效配置运行。";
+                        font-size: 12px;
+                        color: Theme.warn;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // Right: Locked window card
+        SurfaceCard {
+            horizontal-stretch: 1;
+            title: "锁定窗口";
+            badge-text: AppState.window-locked ? "已绑定" : "未锁定";
+            badge-tone: AppState.window-locked ? "accent" : "warn";
+            badge-dot: true;
+            badge-dot-filled: AppState.window-locked;
+
+            Rectangle {
+                border-radius: Theme.radius-tile;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 11px;
+                    spacing: 4px;
+
+                    Text {
+                        text: AppState.window-line-1;
+                        font-size: 13px;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                        wrap: word-wrap;
+                    }
+
+                    if AppState.window-line-2 != "": Text {
+                        text: AppState.window-line-2;
+                        font-family: Theme.mono-font;
+                        font-size: 11.5px;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                ActionButton {
+                    label: "刷新窗口";
+                    variant: "secondary";
+                    clicked => { AppState.refresh-window(); }
+                }
+
+                ActionButton {
+                    label: "截取无损画面";
+                    shortcut: AppState.active-hotkey-capture;
+                    variant: "secondary";
+                    clicked => { AppState.capture-frame(); }
+                }
+            }
+
+            Text {
+                text: "全局快捷键：" + AppState.active-hotkey-toggle + " 启停  ·  "
+                    + AppState.active-hotkey-exit + " 安全退出  ·  "
+                    + AppState.active-hotkey-capture + " 截图";
+                font-size: 11.5px;
+                color: Theme.text-muted;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // Run metrics 3-column summary
+    SurfaceCard {
+        title: "本次运行概览";
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            MetricTile {
+                horizontal-stretch: 1;
+                label: "视觉扫描次数";
+                value: AppState.scans-text;
+                sublabel: "单帧匹配与状态判定";
+            }
+
+            MetricTile {
+                horizontal-stretch: 1;
+                label: "执行输入动作";
+                value: AppState.actions-text;
+                sublabel: "窗口内拟人点击 / 长按";
+            }
+
+            MetricTile {
+                horizontal-stretch: 1;
+                label: "模板就绪状态";
+                value: AppState.templates-ready + " / " + AppState.templates-total;
+                sublabel: AppState.templates-missing == 0
+                    ? "全部模板文件可用"
+                    : "有 " + AppState.templates-missing + " 项模板缺失";
+                warn: AppState.templates-missing > 0;
+            }
+        }
+    }
+
+    // Live log panel
+    SurfaceCard {
+        title: "实时日志 · 最近 200 条";
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+
+            Text {
+                text: "当前记录 " + AppState.log-count + " 条 · 事件驱动实时推送";
+                font-size: 12px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            ActionButton {
+                label: "清空日志";
+                variant: "subtle";
+                compact: true;
+                enabled: AppState.log-count > 0;
+                clicked => { AppState.clear-logs(); }
+            }
+        }
+
+        Rectangle {
+            height: 230px;
+            border-radius: Theme.radius-tile;
+            background: Theme.bg-terminal;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            clip: true;
+
+            if AppState.log-count == 0: Text {
+                text: "暂无日志。启动引擎或刷新窗口后将在此显示实时事件。";
+                font-size: 12.5px;
+                color: Theme.text-muted;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            log-scroll := ScrollView {
+                visible: AppState.log-count > 0;
+                width: parent.width;
+                height: parent.height;
+                content-height: log-content.preferred-height;
+
+                log-content := VerticalLayout {
+                    width: log-scroll.visible-width;
+                    padding: 10px;
+                    spacing: 6px;
+
+                    for entry in AppState.logs: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        Text {
+                            width: 48px;
+                            text: entry.time;
+                            font-family: Theme.mono-font;
+                            font-size: 11.5px;
+                            color: Theme.text-muted;
+                            vertical-alignment: top;
+                        }
+
+                        Rectangle {
+                            width: 36px;
+                            height: 18px;
+                            border-radius: 5px;
+                            background: entry.warning ? Theme.warn-soft : Theme.accent-soft;
+                            border-width: 1px;
+                            border-color: entry.warning ? Theme.warn-border : Theme.accent-border;
+
+                            Text {
+                                text: entry.warning ? "警告" : "信息";
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                color: entry.warning ? Theme.warn : Theme.accent;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: entry.text;
+                            font-size: 12.5px;
+                            color: entry.warning ? Theme.warn : Theme.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
