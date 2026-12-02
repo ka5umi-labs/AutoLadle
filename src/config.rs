@@ -6,6 +6,40 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Canonical (modifier mask, virtual key); MOD_NOREPEAT is a registration
+/// policy, not part of the binding identity. The final token must be F1..F12.
+pub fn parse_hotkey(text: &str) -> Result<(u32, u32)> {
+    let invalid = || {
+        AppError::Platform(format!(
+            "Invalid hotkey {text:?}; expected [Ctrl+][Alt+][Shift+]F1..F12"
+        ))
+    };
+    let mut tokens = text.split('+').map(str::trim);
+    let key = tokens.next_back().ok_or_else(invalid)?;
+    let vk = (1..=12u32)
+        .find(|n| key.eq_ignore_ascii_case(&format!("F{n}")))
+        .ok_or_else(invalid)?
+        + 0x70
+        - 1;
+    let mut modifiers = 0;
+    for s in tokens {
+        let m = if s.eq_ignore_ascii_case("ctrl") {
+            2
+        } else if s.eq_ignore_ascii_case("alt") {
+            1
+        } else if s.eq_ignore_ascii_case("shift") {
+            4
+        } else {
+            return Err(invalid());
+        };
+        if modifiers & m != 0 {
+            return Err(invalid());
+        }
+        modifiers |= m;
+    }
+    Ok((modifiers, vk))
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UpgradeMode {
     Click,
@@ -296,7 +330,7 @@ impl AppConfig {
             &self.hotkeys.safe_exit,
             &self.hotkeys.quick_capture,
         ] {
-            if !keys.insert(crate::platform::hotkey::parse(text)?) {
+            if !keys.insert(parse_hotkey(text)?) {
                 return Err(AppError::Config(format!("热键重复: {text}")));
             }
         }

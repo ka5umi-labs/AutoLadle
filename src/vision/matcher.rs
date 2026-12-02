@@ -116,7 +116,7 @@ impl ColorFilter {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Moments {
     mean: f64,
     energy: f64,
@@ -155,148 +155,406 @@ impl Totals {
     }
 }
 
+// Pitch-relative offsets are prepared once per canvas geometry.
+#[derive(Debug)]
+struct Samples {
+    points: Vec<(u32, u8)>,
+    stats: Moments,
+}
+impl Samples {
+    fn new(points: Vec<(u32, u8)>) -> Option<Self> {
+        let stats = Moments::new(&points.iter().map(|p| p.1).collect::<Vec<_>>());
+        (points.len() >= 2 && stats.energy >= 1.).then_some(Self { points, stats })
+    }
+    fn score(&self, frame: &[u8]) -> f64 {
+        let mut t = Totals::default();
+        for &(off, v) in &self.points {
+            t.add(v, frame[off as usize]);
+        }
+        self.stats.score(&t)
+    }
+}
+// A row of a sparse mask typically has only one or two contiguous runs.
+// Store their frame offsets separately from the tightly packed template bytes.
+#[derive(Debug)]
+struct Runs {
+    spans: Vec<(u32, u32)>,
+    values: Vec<u8>,
+    step: usize,
+    stats: Moments,
+}
+impl Runs {
+    fn new(points: &[(u32, u8)], step: usize) -> Option<Self> {
+        let mut spans: Vec<(u32, u32)> = Vec::new();
+        let values = points.iter().map(|p| p.1).collect::<Vec<_>>();
+        let stats = Moments::new(&values);
+        if values.len() < 2 || stats.energy < 1. {
+            return None;
+        }
+        for &(off, _) in points {
+            if let Some((base, len)) = spans.last_mut()
+                && u64::from(*base) + u64::from(*len) * step as u64 == u64::from(off)
+            {
+                *len += 1;
+            } else {
+                spans.push((off, 1));
+            }
+        }
+        Some(Self {
+            spans,
+            values,
+            step,
+            stats,
+        })
+    }
+    fn score(&self, frame: &[u8]) -> f64 {
+        let mut total = Totals::default();
+        let mut values = self.values.as_slice();
+        for &(off, len) in &self.spans {
+            let (row, next) = values.split_at(len as usize);
+            values = next;
+            let src = &frame[off as usize..];
+            if self.step == 1 {
+                for (&t, &f) in row.iter().zip(src) {
+                    total.add(t, f);
+                }
+            } else {
+                for (&t, &f) in row.iter().zip(src.iter().step_by(2)) {
+                    total.add(t, f);
+                }
+            }
+        }
+        self.stats.score(&total)
+    }
+    fn offsets(&self) -> impl Iterator<Item = usize> + '_ {
+        self.spans.iter().flat_map(move |&(off, len)| {
+            (0..len).map(move |i| off as usize + i as usize * self.step)
+        })
+    }
+}
+#[derive(Debug)]
+struct Coarse {
+    samples: Runs,
+    probes: Samples,
+    extremes: [usize; 2],
+}
+impl Coarse {
+    fn new(points: &[(u32, u8)], step: usize) -> Option<Self> {
+        let samples = Runs::new(points, step)?;
+        let lo = *points.iter().min_by_key(|p| p.1)?;
+        let hi = *points.iter().rev().max_by_key(|p| p.1)?;
+        let probes = Samples::new(
+            points
+                .iter()
+                .step_by(points.len().div_ceil(24))
+                .copied()
+                .chain([lo, hi])
+                .collect(),
+        )?;
+        Some(Self {
+            samples,
+            probes,
+            extremes: [lo.0 as usize, hi.0 as usize],
+        })
+    }
+    fn score(&self, frame: &[u8], cut: f64) -> f64 {
+        if frame[self.extremes[1]] <= frame[self.extremes[0]]
+            || self.probes.score(frame) < cut - 0.25
+        {
+            return -1.;
+        }
+        self.samples.score(frame)
+    }
+}
+// Choose one contrast pair per quadrant. Each 3x3 neighborhood covers the four
+// possible 2x2 box phases. Compare the worst-case bright and dark averages.
+fn phase_stable_pairs(
+    full: &GrayImage,
+    pitch: u32,
+    fg: impl Fn(u32, u32) -> bool,
+) -> Vec<[usize; 2]> {
+    let (w, h) = full.dimensions();
+    let mut pairs = Vec::with_capacity(4);
+    for q in 0..4 {
+        let (mut darkest, mut brightest) = (None, None);
+        for y in 1..h / 2 {
+            for x in 1..w / 2 {
+                if u32::from(4 * x >= w) + 2 * u32::from(4 * y >= h) != q
+                    || !(2 * y - 1..=2 * y + 1)
+                        .all(|yy| (2 * x - 1..=2 * x + 1).all(|xx| fg(xx, yy)))
+                {
+                    continue;
+                }
+                let bounds = (2 * y - 1..=2 * y)
+                    .flat_map(|yy| {
+                        (2 * x - 1..=2 * x).map(move |xx| {
+                            let sum = u16::from(full[(xx, yy)][0])
+                                + u16::from(full[(xx + 1, yy)][0])
+                                + u16::from(full[(xx, yy + 1)][0])
+                                + u16::from(full[(xx + 1, yy + 1)][0]);
+                            ((sum + 2) / 4) as u8
+                        })
+                    })
+                    .fold((255, 0), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                let off = (y * pitch + x) as usize;
+                if darkest.is_none_or(|(v, _)| bounds.1 < v) {
+                    darkest = Some((bounds.1, off));
+                }
+                if brightest.is_none_or(|(v, _)| bounds.0 > v) {
+                    brightest = Some((bounds.0, off));
+                }
+            }
+        }
+        if let (Some((lo, a)), Some((hi, b))) = (darkest, brightest)
+            && hi > lo.saturating_add(4)
+        {
+            pairs.push([a, b]);
+        }
+    }
+    pairs
+}
+fn gradient(data: &[u8], i: usize, pitch: usize) -> u8 {
+    data[i - 1]
+        .abs_diff(data[i + 1])
+        .saturating_add(data[i - pitch].abs_diff(data[i + pitch]))
+}
 #[derive(Debug)]
 pub(super) struct Pattern {
     full: GrayImage,
     stats: Moments,
-    coarse: Vec<u8>,
-    coarse_stats: Moments,
-    coarse_step: usize,
-    probes: Vec<(usize, u8)>,
-    pilot: Moments,
-    extremes: [usize; 2],
+    foreground: Option<Runs>,
+    gradient: Option<Runs>,
+    gradient_pilot: Option<Samples>,
+    weight: f64,
+    coarse: Coarse,
+    pyramid: bool,
+    stable_pairs: Vec<[usize; 2]>,
 }
-
 impl Pattern {
-    pub(super) fn new(full: GrayImage, pitch: u32) -> Option<Self> {
-        let stats = Moments::new(&full);
+    pub(super) fn new(
+        full: GrayImage,
+        alpha: Option<&GrayImage>,
+        pitch: u32,
+        roi: Rect,
+        weight: f64,
+    ) -> Option<Self> {
+        let (w, h) = full.dimensions();
+        let fg = |x, y| alpha.is_none_or(|a| a[(x, y)][0] >= 128);
+        let points = |step: usize| {
+            let mut points = Vec::new();
+            for y in (0..h).step_by(step) {
+                for x in (0..w).step_by(step) {
+                    if fg(x, y) {
+                        points.push((y * pitch + x, full[(x, y)][0]));
+                    }
+                }
+            }
+            points
+        };
+        let foreground = if alpha.is_some() {
+            let samples = Runs::new(&points(1), 1)?;
+            if samples.values.len() < 8 {
+                return None;
+            }
+            Some(samples)
+        } else {
+            None
+        };
+        let stats = foreground
+            .as_ref()
+            .map_or_else(|| Moments::new(&full), |fg| fg.stats);
         if stats.energy < 1. {
             return None;
         }
-        let w = full.width() as usize;
-        let mut step = 2;
-        let mut coarse: Vec<u8> = full
-            .chunks_exact(w)
-            .step_by(2)
-            .flat_map(|row| row.iter().step_by(2).copied())
-            .collect();
-        let mut coarse_stats = Moments::new(&coarse);
-        // Thin alternating artwork can alias to a constant on the decimated lattice.
-        if coarse_stats.energy < 1. {
-            step = 1;
-            coarse = full.as_raw().clone();
-            coarse_stats = Moments::new(&coarse);
-        }
-        let cw = w.div_ceil(step);
-        let stride = pitch as usize;
-        let offset = |i: usize| (i / cw * stride + i % cw) * step;
-        let mut lo = 0;
-        let mut hi = 0;
-        for (i, &v) in coarse.iter().enumerate() {
-            if v < coarse[lo] {
-                lo = i;
+        let (gradient, gradient_pilot) = if weight > 0. {
+            let mut inside = Vec::new();
+            for y in 1..h - 1 {
+                for x in 1..w - 1 {
+                    if fg(x, y) && fg(x - 1, y) && fg(x + 1, y) && fg(x, y - 1) && fg(x, y + 1) {
+                        inside.push((
+                            y * pitch + x,
+                            gradient(&full, (y * w + x) as usize, w as usize),
+                        ));
+                    }
+                }
             }
-            if v > coarse[hi] {
-                hi = i;
+            let grad = Runs::new(&inside, 1)?;
+            let probes = inside
+                .iter()
+                .step_by(inside.len().div_ceil(24))
+                .copied()
+                .chain(inside.iter().min_by_key(|p| p.1).copied())
+                .chain(inside.iter().max_by_key(|p| p.1).copied())
+                .collect();
+            (Some(grad), Samples::new(probes))
+        } else {
+            (None, None)
+        };
+        let mut half = None;
+        if w >= 20
+            && h >= 20
+            && roi.width - w >= 16
+            && roi.height - h >= 16
+            && u64::from(roi.width - w + 1) * u64::from(roi.height - h + 1) >= 4096
+        {
+            let mut points = Vec::new();
+            for y in 0..h / 2 {
+                for x in 0..w / 2 {
+                    let mut sum = 0u16;
+                    let mut n = 0;
+                    for yy in 2 * y..2 * y + 2 {
+                        for xx in 2 * x..2 * x + 2 {
+                            if fg(xx, yy) {
+                                sum += u16::from(full[(xx, yy)][0]);
+                                n += 1;
+                            }
+                        }
+                    }
+                    if n >= 2 {
+                        points.push((y * (roi.width / 2) + x, ((sum + n / 2) / n) as u8));
+                    }
+                }
+            }
+            if points.len() >= 8 {
+                half = Coarse::new(&points, 1);
             }
         }
-        let mut probes: Vec<_> = (0..coarse.len())
-            .step_by(coarse.len().div_ceil(24))
-            .map(|i| (offset(i), coarse[i]))
-            .collect();
-        probes.extend([(offset(lo), coarse[lo]), (offset(hi), coarse[hi])]);
-        let pilot = Moments::new(&probes.iter().map(|p| p.1).collect::<Vec<_>>());
+        let pyramid = half.is_some();
+        let stable_pairs = if pyramid {
+            phase_stable_pairs(&full, roi.width / 2, fg)
+        } else {
+            Vec::new()
+        };
+        let coarse = half
+            .or_else(|| Coarse::new(&points(2), 2))
+            .or_else(|| Coarse::new(&points(1), 1))?;
         Some(Self {
             full,
             stats,
+            foreground,
+            gradient,
+            gradient_pilot,
+            weight,
             coarse,
-            coarse_stats,
-            coarse_step: step,
-            probes,
-            pilot,
-            extremes: [offset(lo), offset(hi)],
+            pyramid,
+            stable_pairs,
         })
     }
-
-    fn coarse_score(&self, frame: &[u8], pitch: usize, cut: f64) -> f64 {
-        // The extrema check rejects flat background without scanning a template-sized patch.
-        if frame[self.extremes[1]] <= frame[self.extremes[0]] {
-            return -1.;
-        }
-        let mut pilot = Totals::default();
-        for &(offset, v) in &self.probes {
-            pilot.add(v, frame[offset]);
-        }
-        if self.pilot.score(&pilot) < cut - 0.25 {
-            return -1.;
-        }
-        let mut totals = Totals::default();
-        let cw = (self.full.width() as usize).div_ceil(self.coarse_step);
-        for (y, row) in self.coarse.chunks_exact(cw).enumerate() {
-            let src = &frame[y * self.coarse_step * pitch..];
-            for (&t, &f) in row.iter().zip(src.iter().step_by(self.coarse_step)) {
-                totals.add(t, f);
-            }
-        }
-        self.coarse_stats.score(&totals)
+    pub(super) fn uses_pyramid(&self) -> bool {
+        self.pyramid
     }
     fn exact(&self, frame: &[u8], pitch: usize) -> f64 {
-        let mut totals = Totals::default();
-        let w = self.full.width() as usize;
-        for (y, row) in self.full.chunks_exact(w).enumerate() {
-            for (&t, &f) in row.iter().zip(&frame[y * pitch..]) {
-                totals.add(t, f);
+        let luma = if let Some(fg) = &self.foreground {
+            fg.score(frame)
+        } else {
+            let mut totals = Totals::default();
+            for (y, row) in self
+                .full
+                .chunks_exact(self.full.width() as usize)
+                .enumerate()
+            {
+                for (&t, &f) in row.iter().zip(&frame[y * pitch..]) {
+                    totals.add(t, f);
+                }
             }
+            self.stats.score(&totals)
+        };
+        if let Some(g) = &self.gradient {
+            let mut totals = Totals::default();
+            for (i, &v) in g.offsets().zip(&g.values) {
+                totals.add(v, gradient(frame, i, pitch));
+            }
+            (1. - self.weight) * luma + self.weight * g.stats.score(&totals)
+        } else {
+            luma
         }
-        self.stats.score(&totals)
     }
-
     pub(super) fn search(
         &self,
         frame: &FrameBuffer,
         roi: Rect,
-        threshold: f64,
-        min_sat: f64,
-        dot: Option<DotProbe>,
-        filter: Option<ColorFilter>,
+        half: &[u8],
+        gates: Gates,
     ) -> Option<(Rect, f64)> {
-        let eligible = |rect| {
-            dot.is_none_or(|d| d.passes(frame, rect))
-                && filter.is_none_or(|f| f.passes(frame, rect))
-                && (min_sat == 0. || saturated(frame, rect, min_sat))
-        };
+        let Gates {
+            threshold,
+            min_sat,
+            dot,
+            filter,
+        } = gates;
         let (w, h) = self.full.dimensions();
         let xmax = roi.x + roi.width.checked_sub(w)?;
         let ymax = roi.y + roi.height.checked_sub(h)?;
         let pitch = frame.width as usize;
         let index = |x: u32, y: u32| y as usize * pitch + x as usize;
-        let cut = (threshold - 0.20).max(0.15);
-        let mut peaks = [Peak::EMPTY; 8];
+        let eligible = |rect: Rect| {
+            dot.is_none_or(|d| d.passes(frame, rect))
+                && filter.is_none_or(|f| f.passes(frame, rect))
+                && (min_sat == 0. || saturated(frame, rect, min_sat, self.foreground.as_ref()))
+        };
+        let luma_cut = if self.gradient.is_some() {
+            (threshold - self.weight) / (1. - self.weight).max(f64::EPSILON)
+        } else {
+            threshold
+        };
+        let cut = (luma_cut - if self.pyramid { 0.35 } else { 0.20 }).max(0.05);
+        // When edges alone could carry a match, luma extrema cannot veto the peak.
+        let edge_pilot = self.gradient_pilot.as_ref().filter(|_| luma_cut < 0.35);
+        let mut peaks = [Peak::EMPTY; 16];
         for y in (roi.y..=ymax).step_by(2) {
             for x in (roi.x..=xmax).step_by(2) {
-                // Test the phases of each 2px cell: an odd-origin narrow glyph must not disappear.
                 let mut cell = Peak::EMPTY;
-                for yy in y..=y.saturating_add(1).min(ymax) {
-                    for xx in x..=x.saturating_add(1).min(xmax) {
-                        let score = self.coarse_score(&frame.gray[index(xx, yy)..], pitch, cut);
-                        if score >= cut && score > cell.score && score > peaks[7].score {
-                            let r = Rect {
+                let offset = ((y - roi.y) / 2 * (roi.width / 2) + (x - roi.x) / 2) as usize;
+                let plane = (roi.width / 2) as usize * (roi.height / 2) as usize;
+                if edge_pilot.is_none()
+                    && self.pyramid
+                    && self
+                        .stable_pairs
+                        .iter()
+                        .any(|&[lo, hi]| half[offset + hi] <= half[offset + lo])
+                {
+                    continue;
+                }
+                for yy in y..=(y + 1).min(ymax) {
+                    for xx in x..=(x + 1).min(xmax) {
+                        let samples = if self.pyramid {
+                            let phase = ((yy - y) * 2 + xx - x) as usize;
+                            &half[phase * plane + offset..]
+                        } else {
+                            &frame.gray[index(xx, yy)..]
+                        };
+                        let score = if let Some(probes) = edge_pilot {
+                            let src = &frame.gray[index(xx, yy)..];
+                            let mut totals = Totals::default();
+                            for &(off, v) in &probes.points {
+                                totals.add(v, gradient(src, off as usize, pitch));
+                            }
+                            if probes.stats.score(&totals) < (threshold - 0.45).max(0.) {
+                                continue;
+                            }
+                            self.exact(src, pitch)
+                        } else {
+                            self.coarse.score(samples, cut)
+                        };
+                        if score >= cut
+                            && score > cell.score
+                            && score > peaks[15].score
+                            && eligible(Rect {
                                 x: xx,
                                 y: yy,
                                 width: w,
                                 height: h,
+                            })
+                        {
+                            cell = Peak {
+                                x: xx,
+                                y: yy,
+                                score,
                             };
-                            if eligible(r) {
-                                cell = Peak {
-                                    x: xx,
-                                    y: yy,
-                                    score,
-                                };
-                            }
                         }
                     }
                 }
-                if cell.score > peaks[7].score {
+                if cell.score > peaks[15].score {
                     let i = peaks.partition_point(|p| p.score >= cell.score);
                     peaks[i..].rotate_right(1);
                     peaks[i] = cell;
@@ -350,7 +608,52 @@ impl Peak {
     };
 }
 
-fn saturated(frame: &FrameBuffer, rect: Rect, min: f64) -> bool {
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Gates {
+    pub(super) threshold: f64,
+    pub(super) min_sat: f64,
+    pub(super) dot: Option<DotProbe>,
+    pub(super) filter: Option<ColorFilter>,
+}
+pub(super) fn downsample(frame: &FrameBuffer, roi: Rect, out: &mut Vec<u8>) {
+    let pitch = frame.width as usize;
+    let w = (roi.width / 2) as usize;
+    let height = (roi.height / 2) as usize;
+    out.resize(4 * w * height, 0);
+    for (phase, plane) in out.chunks_exact_mut(w * height).enumerate() {
+        let dx = phase % 2;
+        let dy = phase / 2;
+        let used_w = (roi.width as usize - dx) / 2;
+        for (y, row) in plane
+            .chunks_exact_mut(w)
+            .take((roi.height as usize - dy) / 2)
+            .enumerate()
+        {
+            let i = (roi.y as usize + 2 * y + dy) * pitch + roi.x as usize + dx;
+            let upper = frame.gray[i..i + 2 * used_w].as_chunks::<2>().0;
+            let lower = frame.gray[i + pitch..i + pitch + 2 * used_w]
+                .as_chunks::<2>()
+                .0;
+            for ((dst, a), b) in row.iter_mut().zip(upper).zip(lower) {
+                *dst = ((u16::from(a[0]) + u16::from(a[1]) + u16::from(b[0]) + u16::from(b[1]) + 2)
+                    / 4) as u8;
+            }
+        }
+    }
+}
+fn saturated(frame: &FrameBuffer, rect: Rect, min: f64, foreground: Option<&Runs>) -> bool {
+    if let Some(fg) = foreground {
+        let base = (rect.y * frame.width + rect.x) as usize;
+        return fg
+            .offsets()
+            .map(|off| {
+                let p = &frame.rgba[(base + off) * 4..];
+                let hi = p[0].max(p[1]).max(p[2]);
+                f64::from(hi - p[0].min(p[1]).min(p[2])) / f64::from(hi.max(1))
+            })
+            .sum::<f64>()
+            >= min * fg.stats.n;
+    }
     let mut sum = 0.;
     for y in rect.y..rect.y + rect.height {
         let start = (y as usize * frame.width as usize + rect.x as usize) * 4;

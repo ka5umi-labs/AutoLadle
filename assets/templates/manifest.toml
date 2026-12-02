@@ -103,7 +103,8 @@ min_saturation = 0.12
 [[templates]]
 id = "hot_air_balloon"
 file = "hot_air_balloon.png"
-threshold = 0.90
+# Masked cat face scores 0.86733 on client12 at 102.5%.
+threshold = 0.86
 requires_ad_free = false
 roi = { anchor = "FullNormalized", x = 0.14, y = 0.0408602151, width = 0.72, height = 0.7182795699 }
 min_saturation = 0.30
@@ -282,6 +283,7 @@ roi = { anchor = "Center", x = -0.00095785, y = -0.05913978, width = 0.32758621,
 # client12.png; canvas crop x=207, y=555, w=175, h=32
 [[templates]]
 id = "jar_reward_marker"
+gradient_weight = 0.15
 file = "jar_reward_marker.png"
 # 5233 原始客户区 (235,633,131,21)，裁片已归一到基准采样密度。
 variants = ["jar_reward_marker_540.png"]

@@ -12,10 +12,12 @@ use crate::{
         capture::FrameCapturer,
         hotkey::{HotkeyAction, HotkeyThread},
         input::{ClientTarget, HoldEnd, InputReceipt, RapidEnd, Win32InputController},
+        ocr::WindowsOcr,
         window::{WindowInfo, WindowLocator, resize_client_area},
     },
     vision::{
         FrameBuffer,
+        ocr::CachedText,
         template::TemplateCache,
         upgrade::{RecipeAppearance, facility_card_or_flash, recipe_appearance},
     },
@@ -159,11 +161,19 @@ impl<F: Fn()> Output<F> {
 }
 
 struct Detector<'a, F> {
+    ocr: &'a mut CachedText<WindowsOcr>,
     output: &'a Output<F>,
     cache: &'a TemplateCache,
     cancel: &'a AtomicBool,
 }
 impl<F: Fn()> VisionDetector for Detector<'_, F> {
+    fn recognize_text(
+        &mut self,
+        frame: &FrameBuffer,
+        roi: crate::vision::roi::Rect,
+    ) -> Result<Option<String>> {
+        self.ocr.read(frame, roi)
+    }
     fn notice(&mut self, message: &str) {
         self.output.emit(Event::Log {
             warning: false,
@@ -637,6 +647,7 @@ pub fn save_capture(frame: &FrameBuffer, path: &Path) -> Result<()> {
 }
 
 struct Worker {
+    ocr: CachedText<WindowsOcr>,
     config: AppConfig,
     cache: Option<TemplateCache>,
     engine: AutomationEngine,
@@ -665,6 +676,7 @@ impl Worker {
     fn new(mut config: AppConfig, out: &Output<impl Fn()>) -> Self {
         config.enforce_privileges();
         let mut worker = Self {
+            ocr: CachedText::new(WindowsOcr::try_chinese),
             config,
             cache: None,
             engine: AutomationEngine::default(),
@@ -826,13 +838,16 @@ impl Worker {
             cfg,
             frame,
             &mut Detector {
+                ocr: &mut self.ocr,
                 output: out,
                 cache,
                 cancel: &signals.cancel,
             },
             Instant::now(),
             chrome_top_px > 0,
-        )?;
+        );
+        self.ocr.finish_frame();
+        let planned = planned?;
         let mut rescan = false;
         if let Some(plan) = planned {
             let mut input = Input {

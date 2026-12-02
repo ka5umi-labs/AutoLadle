@@ -2,8 +2,10 @@
 pub mod cat_play;
 mod chrome;
 pub mod matcher;
+pub mod ocr;
 pub mod roi;
 pub mod template;
+#[cfg(windows)]
 pub(crate) mod upgrade;
 
 /// Top-down, tightly packed, unpremultiplied RGBA8 and its matching luma plane.

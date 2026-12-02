@@ -2737,3 +2737,190 @@ fn travel_rows_stop_above_ad_and_refresh_at_every_scale() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "release single-frame timing"]
+fn bench_main_scene_single_frame() -> Result<()> {
+    let Some(corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    for n in [28, 12] {
+        let frame = &corpus.frames[&n];
+        let mut elapsed = Vec::new();
+        for _ in 0..11 {
+            let mut cache = stock_cache(Path::new(ROOT))?;
+            cache.prepare(frame.width, frame.height)?;
+            let start = Instant::now();
+            for label in LABELS {
+                std::hint::black_box(cache.detect_scored(label.id, frame));
+            }
+            elapsed.push(start.elapsed());
+        }
+        elapsed.sort_unstable();
+        eprintln!(
+            "client{n}.png {} templates, 11 cold scans min/median/max = {:.3}/{:.3}/{:.3} ms",
+            LABELS.len(),
+            elapsed[0].as_secs_f64() * 1000.,
+            elapsed[5].as_secs_f64() * 1000.,
+            elapsed[10].as_secs_f64() * 1000.
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn native_ocr_unavailable_language_returns_none() -> Result<()> {
+    use autoladle::{
+        platform::ocr::WindowsOcr,
+        vision::ocr::{TextRecognizer, Title},
+    };
+    let mut ocr = WindowsOcr::for_language_tag("zz-Invalid");
+    let frame = FrameBuffer::default();
+    assert!(!ocr.is_available());
+    assert_eq!(
+        ocr.recognize_region(&frame, Title::Invite.region(&frame))?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn chinese_ocr_reads_local_capture_titles() -> Result<()> {
+    use autoladle::{
+        platform::ocr::WindowsOcr,
+        vision::ocr::{self, TextRecognizer, Title},
+    };
+    let Some(corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut engine = WindowsOcr::try_chinese();
+    if !engine.is_available() {
+        eprintln!("SKIP Chinese OCR: Windows language unavailable");
+        return Ok(());
+    }
+    for (n, title, owner) in [
+        (12, Title::Jar, "jar_fairy"),
+        (29, Title::Reward, "event_snail"),
+        (57, Title::Invite, "invite"),
+        (69, Title::Travel, "travel"),
+    ] {
+        let Some(frame) = corpus.frames.get(&n) else {
+            continue;
+        };
+        let text = engine
+            .recognize_region(frame, title.region(frame))?
+            .unwrap_or_default();
+        eprintln!("client{n} {title:?} OCR {text:?}");
+        assert!(
+            match title {
+                Title::Travel => ocr::travel_title(&text),
+                Title::Invite => ocr::invite_title(&text),
+                _ => ocr::reward_owner(&text).is_some_and(|(_, id)| id == owner),
+            },
+            "client{n}: {text}"
+        );
+    }
+    struct Replay<'a> {
+        detector: RealDetector<'a>,
+        ocr: &'a mut WindowsOcr,
+        calls: usize,
+        generic_only: bool,
+    }
+    impl VisionDetector for Replay<'_> {
+        fn detect(&mut self, f: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
+            if self.generic_only && matches!(id, "jar_reward_marker" | "jar_claim_reward") {
+                return Ok(None);
+            }
+            self.detector.detect(f, id)
+        }
+        fn recognize_text(&mut self, f: &FrameBuffer, r: Rect) -> Result<Option<String>> {
+            self.calls += 1;
+            self.ocr.recognize_region(f, r)
+        }
+    }
+    let frame = &corpus.frames[&12];
+    let mut gray = fixture(frame);
+    paint(
+        &mut gray,
+        Rect {
+            x: 184,
+            y: 547,
+            width: 216,
+            height: 43,
+        },
+        [128; 3],
+    );
+    assert!(gray.refresh_gray());
+    let text = engine
+        .recognize_region(&gray, Title::Jar.region(&gray))?
+        .unwrap_or_default();
+    assert!(ocr::reward_owner(&text).is_none(), "covered title {text}");
+    let mut engine_state = AutomationEngine::new();
+    let mut c = isolated();
+    c.privileges.ad_free_pass = true;
+    c.features.auto_random_events = true;
+    c.random_events.jar_fairy = true;
+    c.features.auto_collect_dishes = true;
+    let mut cache = corpus.cache;
+    let hud = &corpus.frames[&3];
+    cache.prepare(hud.width, hud.height)?;
+    let mut detector = Replay {
+        detector: RealDetector(&cache),
+        ocr: &mut engine,
+        calls: 0,
+        generic_only: false,
+    };
+    let now = Instant::now();
+    let summoned = engine_state.step(
+        &c,
+        &corpus.frames[&3],
+        &mut detector,
+        &mut Recorder::default(),
+        now,
+    )?;
+    assert_eq!(summoned.map(|a| a.id), Some("jar_fairy_entry"));
+    assert_eq!(detector.calls, 0);
+    cache.prepare(frame.width, frame.height)?;
+    let mut detector = Replay {
+        detector: RealDetector(&cache),
+        ocr: &mut engine,
+        calls: 0,
+        generic_only: false,
+    };
+    assert_eq!(
+        engine_state.step(
+            &c,
+            &gray,
+            &mut detector,
+            &mut Recorder::default(),
+            now + Duration::from_millis(200)
+        )?,
+        None
+    );
+    assert_eq!(detector.calls, 1);
+    let mut partial = fixture(frame);
+    paint(
+        &mut partial,
+        Rect {
+            x: 208,
+            y: 555,
+            width: 24,
+            height: 30,
+        },
+        [237, 190, 75],
+    );
+    assert!(partial.refresh_gray());
+    detector.generic_only = true;
+    let action =
+        AutomationEngine::new().step(&c, &partial, &mut detector, &mut Recorder::default(), now)?;
+    let button = detector
+        .detector
+        .detect(&partial, "claim_reward")?
+        .ok_or_else(|| problem("lost green jar button"))?;
+    assert_eq!(
+        action.map(|a| (a.id, a.bounds)),
+        Some(("claim_reward", button.rect))
+    );
+    assert_eq!(detector.calls, 2);
+    Ok(())
+}

@@ -3,5 +3,6 @@ pub mod config;
 pub mod engine;
 pub mod error;
 pub mod platform;
+#[cfg(windows)]
 pub mod ui;
 pub mod vision;

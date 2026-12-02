@@ -2,11 +2,14 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 use autoladle::{
     config::AppConfig,
-    engine::worker::{Command, Event, Runtime, default_capture_path, save_capture},
     error::{AppError, Result},
+    vision::template::TemplateCache,
+};
+#[cfg(windows)]
+use autoladle::{
+    engine::worker::{Command, Event, Runtime, default_capture_path, save_capture},
     platform::{capture::FrameCapturer, dpi, window::WindowLocator},
     ui,
-    vision::template::TemplateCache,
 };
 use std::{
     ffi::OsString,
@@ -46,6 +49,7 @@ fn config(path: &Path, explicit: bool) -> Result<AppConfig> {
         AppConfig::load(path)
     }
 }
+#[cfg(windows)]
 fn run_headless(config: AppConfig) -> Result<()> {
     let runtime = Runtime::start(config, || {})?;
     let ctrl = runtime.controller();
@@ -79,6 +83,7 @@ fn app() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let sub = args.next().unwrap_or_else(|| OsString::from("gui"));
     let name = sub.to_str().ok_or_else(|| AppError::Config(HELP.into()))?;
+    #[cfg(windows)]
     if matches!(
         name,
         "inspect" | "capture" | "run" | "validate" | "help" | "--help" | "-h"
@@ -92,6 +97,7 @@ fn app() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let mut path = PathBuf::from("config.toml");
     let mut explicit = false;
+    #[cfg(windows)]
     let mut output = None;
     if let Some(opt) = args.next() {
         let value = args
@@ -102,7 +108,10 @@ fn app() -> Result<()> {
             path = launch_path(&cwd, Path::new(&value))?;
             explicit = true;
         } else if name == "capture" && opt == "--out" {
-            output = Some(launch_path(&cwd, Path::new(&value))?);
+            #[cfg(windows)]
+            {
+                output = Some(launch_path(&cwd, Path::new(&value))?);
+            }
         } else {
             return Err(AppError::Config(HELP.into()));
         }
@@ -126,12 +135,16 @@ fn app() -> Result<()> {
     {
         cfg.templates.manifest_path = packaged;
     }
+    #[cfg(windows)]
     if name != "validate" {
         dpi::enable()?;
     }
     match name {
+        #[cfg(windows)]
         "gui" => ui::launch(cfg, path),
+        #[cfg(windows)]
         "run" => run_headless(cfg),
+        #[cfg(windows)]
         "inspect" => {
             let windows = WindowLocator::list(&cfg.window)?;
             println!("匹配到 {} 个窗口", windows.len());
@@ -140,6 +153,7 @@ fn app() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(windows)]
         "capture" => {
             let path = match output {
                 Some(path) => path,

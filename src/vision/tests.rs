@@ -373,18 +373,18 @@ fn badge_filters_candidates_before_peak_selection_and_rejects_color_noise() -> T
     let (_dir, cfg) = fixture(false)?;
     single_fixture(&cfg, "red_dot={x=26,y=2,radius=2}")?;
     let mut cache = TemplateCache::load(&cfg)?;
-    let mut f = frame(256, 192);
+    let mut f = frame(318, 192);
     cache.prepare(f.width, f.height)?;
     let art = resize(&patch(), 48, 40, FilterType::Triangle);
     // More unbadged twins than the matcher's peak budget; the valid one is scanned last.
-    for y in [0, 45, 90] {
-        for x in [0, 62, 124, 186] {
+    for y in [0, 45, 90, 135] {
+        for x in [0, 60, 120, 180, 241] {
             stamp(&mut f, &art, x, y, false);
         }
     }
-    let (x, y) = (186u32, 90u32);
+    let (x, y) = (241u32, 135u32);
     let (cx, cy) = (x + 52, y + 4);
-    let idx = |xx: u32, yy: u32| ((yy * 256 + xx) * 4) as usize;
+    let idx = |xx: u32, yy: u32| ((yy * 318 + xx) * 4) as usize;
     let i = idx(cx, cy);
     f.rgba[i..i + 4].copy_from_slice(&[255, 114, 114, 255]);
     assert!(f.refresh_gray());
@@ -597,15 +597,15 @@ fn green_gate_checks_each_peak_and_invalidates_an_isoluminant_miss() -> TestResu
     let mut cache = TemplateCache::load(&cfg)?;
     let mut f = frame(128, 96);
     cache.prepare(128, 96)?;
-    for y in [0, 32, 70] {
-        for x in [0, 32, 64, 98] {
+    for y in [0, 22, 44, 69] {
+        for x in [0, 24, 48, 72, 99] {
             stamp(&mut f, &patch(), x, y, false);
         }
     }
     assert!(cache.detect_scored("button", &f).is_none());
     let original_luma = f.gray.clone();
-    for y in 70..90 {
-        for x in 98..122 {
+    for y in 69..89 {
+        for x in 99..123 {
             let i = (y * 128 + x) * 4;
             let v = f.rgba[i];
             if v >= 80 {
@@ -618,7 +618,7 @@ fn green_gate_checks_each_peak_and_invalidates_an_isoluminant_miss() -> TestResu
     let (r, score) = cache
         .detect_scored("button", &f)
         .ok_or("lost valid green match among grey distractors")?;
-    assert_eq!((r.x, r.y), (98, 70));
+    assert_eq!((r.x, r.y), (99, 69));
     assert!(score > 0.9999);
     assert_eq!(cache.detect("button", &f), Some(r));
     Ok(())
@@ -642,6 +642,9 @@ fn artwork_density_controls_pattern_and_action_geometry() -> TestResult {
         "source_scale=0",
         "source_scale=nan",
         "color_filter=\"unsupported\"",
+        "gradient_weight=1.01",
+        "gradient_weight=-0.01",
+        "gradient_weight=nan",
     ] {
         single_fixture(&cfg, bad)?;
         assert!(TemplateCache::load(&cfg).is_err());
@@ -979,6 +982,203 @@ fn independent_cubic_scene_matches_triangle_bank_at_noninteger_sizes() -> TestRe
             s >= 0.85 && r.x.abs_diff(51 * w / 128) <= 2 && r.y.abs_diff(31 * h / 96) <= 2,
             "{w}x{h}: {r:?} {s}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn masked_entities_keep_their_score_on_replaced_backgrounds() -> TestResult {
+    use super::matcher::{Gates, Pattern, downsample};
+    use image::{Rgba, RgbaImage};
+    let mut arts = Vec::new();
+    for name in [
+        "frog_entity",
+        "frog_entity_body",
+        "frog_entity_close",
+        "frog_entity_close_body",
+        "frog_entity_mid_body",
+        "snail_entity",
+        "snail_entity_body",
+        "snail_entity_muffin_body",
+        "butterfly_entity",
+        "cat_play_entry",
+        "cat_play_entry_small",
+        "hot_air_balloon",
+    ] {
+        arts.push((
+            name,
+            image::open(format!("assets/templates/{name}.png"))?.into_rgba8(),
+        ));
+    }
+    arts.push((
+        "synthetic",
+        RgbaImage::from_fn(26, 27, |x, y| {
+            Rgba([
+                (x * 23 + y * 7) as u8,
+                (x * y) as u8,
+                95,
+                if x.abs_diff(13) + y.abs_diff(13) < 11 {
+                    255
+                } else {
+                    0
+                },
+            ])
+        }),
+    ));
+    let mut buffer = Vec::new();
+    for (name, art) in arts {
+        let (w, h) = art.dimensions();
+        let gray = GrayImage::from_fn(w, h, |x, y| Luma([super::luma(&art[(x, y)].0)]));
+        let mask = GrayImage::from_fn(w, h, |x, y| Luma([art[(x, y)][3]]));
+        let roi = Rect {
+            x: 0,
+            y: 0,
+            width: w + 70,
+            height: h + 69,
+        };
+        let opaque = Pattern::new(gray.clone(), None, roi.width, roi, 0.).ok_or("opaque")?;
+        let masked = Pattern::new(gray, Some(&mask), roi.width, roi, 0.).ok_or("masked")?;
+        for seed in 0..4u32 {
+            let mut f = frame(roi.width, roi.height);
+            for (i, pixel) in f.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let hash = (i as u32).wrapping_add(seed * 77).wrapping_mul(2654435761);
+                *pixel = match seed {
+                    0 => [0, 0, 0, 255],
+                    1 => [255, 0, 255, 255],
+                    _ => [(hash >> 16) as u8, (hash >> 8) as u8, hash as u8, 255],
+                };
+            }
+            assert!(f.refresh_gray());
+            let gates = || Gates {
+                threshold: 0.999999,
+                min_sat: 0.,
+                dot: None,
+                filter: None,
+            };
+            downsample(&f, roi, &mut buffer);
+            assert!(
+                masked.search(&f, roi, &buffer, gates()).is_none(),
+                "{name} noise"
+            );
+            let (x, y) = (25 + seed % 2, 36 + seed / 2);
+            for (xx, yy, p) in art.enumerate_pixels() {
+                if p[3] >= 128 {
+                    let i = ((y + yy) * roi.width + x + xx) as usize * 4;
+                    f.rgba[i..i + 4].copy_from_slice(&p.0);
+                }
+            }
+            assert!(f.refresh_gray());
+            downsample(&f, roi, &mut buffer);
+            let (rect, score) = masked
+                .search(&f, roi, &buffer, gates())
+                .ok_or_else(|| format!("{name} background {seed}"))?;
+            assert_eq!((rect.x, rect.y), (x, y));
+            assert!(score > 0.999999);
+            assert!(
+                opaque.search(&f, roi, &buffer, gates()).is_none(),
+                "{name} opaque {seed}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn small_scaled_icons_and_single_pixel_strokes_stay_at_native_resolution() -> TestResult {
+    use super::matcher::{Gates, Pattern};
+    let roi = Rect {
+        x: 0,
+        y: 0,
+        width: 128,
+        height: 111,
+    };
+    let mut arts = vec![GrayImage::from_fn(19, 23, |x, y| {
+        Luma([if x == 3 || x == 13 || y == 11 {
+            230
+        } else {
+            20
+        }])
+    })];
+    for name in [
+        "jar_fairy_entry",
+        "butterfly_entity",
+        "frog_entity",
+        "collect_dishes",
+        "cat_gift_entry",
+    ] {
+        arts.push(image::open(format!("assets/templates/{name}.png"))?.into_luma8());
+    }
+    arts.push(resize(&patch(), 19, 16, FilterType::Triangle));
+    for art in arts {
+        let p = Pattern::new(art.clone(), None, 128, roi, 0.).ok_or("empty pattern")?;
+        assert!(!p.uses_pyramid());
+        let mut f = frame(128, 111);
+        stamp(&mut f, &art, 27, 41, false);
+        let (rect, _score) = p
+            .search(
+                &f,
+                roi,
+                &[],
+                Gates {
+                    threshold: 0.99,
+                    min_sat: 0.,
+                    dot: None,
+                    filter: None,
+                },
+            )
+            .ok_or("tiny icon lost")?;
+        assert_eq!((rect.x, rect.y), (27, 41));
+    }
+    Ok(())
+}
+
+#[test]
+fn gradient_recovers_flashing_text_only_on_the_authorized_button_color() -> TestResult {
+    use super::matcher::{ColorFilter, Gates, Pattern, downsample};
+    let roi = Rect {
+        x: 0,
+        y: 0,
+        width: 128,
+        height: 128,
+    };
+    let art = GrayImage::from_fn(34, 30, |x, y| {
+        Luma([120 + ((x * 7 + y * 11 + x * y) % 51) as u8])
+    });
+    let plain = Pattern::new(art.clone(), None, 128, roi, 0.).ok_or("luma")?;
+    let weighted = Pattern::new(art.clone(), None, 128, roi, 0.4).ok_or("gradient")?;
+    for filter in [ColorFilter::RewardGreen, ColorFilter::FreeTeal] {
+        let gates = || Gates {
+            threshold: 0.89,
+            min_sat: 0.,
+            dot: None,
+            filter: Some(filter),
+        };
+        let mut f = frame(128, 128);
+        let mut half = Vec::new();
+        for colored in [false, true] {
+            for (x, y, p) in art.enumerate_pixels() {
+                let v = p[0] + x as u8;
+                let i = (((y + 43) * 128 + x + 35) * 4) as usize;
+                let rgb = if !colored {
+                    [v, v, v]
+                } else {
+                    match filter {
+                        ColorFilter::RewardGreen => [v - 40, v + 19, v - 40],
+                        ColorFilter::FreeTeal => [v - 45, v + 19, v + 1],
+                    }
+                };
+                f.rgba[i..i + 3].copy_from_slice(&rgb);
+            }
+            assert!(f.refresh_gray());
+            downsample(&f, roi, &mut half);
+            assert!(plain.search(&f, roi, &half, gates()).is_none());
+            assert_eq!(
+                weighted
+                    .search(&f, roi, &half, gates())
+                    .map(|(r, _)| (r.x, r.y)),
+                colored.then_some((35, 43))
+            );
+        }
     }
     Ok(())
 }

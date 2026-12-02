@@ -14,6 +14,7 @@ use crate::{
     vision::{
         FrameBuffer,
         cat_play::{Axis, gesture},
+        ocr::{self, Title},
         roi::{Rect, first_dish_slot, safe_scene},
     },
 };
@@ -31,6 +32,10 @@ pub struct Detection {
 }
 
 pub trait VisionDetector {
+    fn recognize_text(&mut self, _frame: &FrameBuffer, _roi: Rect) -> Result<Option<String>> {
+        Ok(None)
+    }
+
     /// Non-action notices for this observation. Live detectors can forward these to the UI.
     fn notice(&mut self, message: &str) {
         tracing::info!("{message}");
@@ -255,6 +260,10 @@ struct View<'a, D: ?Sized> {
     cooldown_on_success: Option<&'static str>,
 }
 impl<D: VisionDetector + ?Sized> View<'_, D> {
+    fn title(&mut self, title: Title) -> Result<Option<String>> {
+        self.detector
+            .recognize_text(self.frame, title.region(self.frame))
+    }
     fn hit(&mut self, id: &'static str) -> Result<Option<Detection>> {
         self.detector.detect(self.frame, id)
     }
@@ -745,7 +754,7 @@ impl AutomationEngine {
                 if !enabled(v.c, TRAVEL_ENTRY) {
                     return Ok(None);
                 }
-                return self.travel(v, marker, hit);
+                return self.travel(v, marker, hit, true);
             }
         }
         // These are interactive pages, not translucent HUD overlays. Never aim at a
@@ -860,14 +869,41 @@ impl AutomationEngine {
             }
         }
         let claim = v.hit("claim_reward")?;
+        let jar_button = if owner.is_none() || owner.is_some_and(|(_, entry)| entry == "jar_fairy")
+        {
+            v.hit("jar_claim_reward")?
+        } else {
+            None
+        };
+        if owner.is_none()
+            && let Some(button) = jar_button.or(claim)
+        {
+            let title = Title::for_reward(
+                v.frame,
+                button.rect,
+                jar_button.is_some() || self.pending.is_some_and(|p| p.entry == JAR_ENTRY),
+            );
+            if let Some(text) = v.title(title)?
+                && let Some(found) = ocr::reward_owner(&text)
+            {
+                if !v.c.privileges.ad_free_pass
+                    || !enabled(v.c, found.1)
+                    || (title == Title::Jar && found.1 != "jar_fairy")
+                {
+                    return Ok(None);
+                }
+                owner = Some(found);
+            } else if claim.is_none() {
+                return Ok(None);
+            }
+        }
         if let Some((marker, "offline_reward")) = owner {
             v.observe_reward(Some(marker), claim.is_some());
             return Ok(self.reward(v, marker, "offline_reward", claim));
         }
         if let Some((marker, "jar_fairy")) = owner {
             self.pending = None;
-            let button = v
-                .hit("jar_claim_reward")?
+            let button = jar_button
                 .map(|hit| ("jar_claim_reward", hit))
                 .or_else(|| claim.map(|hit| ("claim_reward", hit)));
             v.observe_reward(Some(marker), button.is_some());
@@ -984,12 +1020,25 @@ impl AutomationEngine {
             ("travel_claim_btn", "travel_list_marker"),
             ("travel_depart_btn", "travel_list_marker"),
             ("travel_quick_select", "travel_select_marker"),
+            ("travel_confirm_btn", "travel_select_marker"),
             ("cat_gift_claim_all", "cat_gift_claim_marker"),
             ("recipe_upgrade_btn", "recipe_marker"),
             ("task_claim", "task_marker / achievement_marker"),
             ("mail_claim_all", "mail_marker"),
         ] {
-            if v.visible(child)? {
+            if let Some(hit) = v.hit(child)? {
+                if child.starts_with("travel_")
+                    && enabled(v.c, TRAVEL_ENTRY)
+                    && !self
+                        .sidebar_reopen_at
+                        .get(TRAVEL_ENTRY)
+                        .is_some_and(|at| v.now < *at)
+                    && v.title(Title::Travel)?
+                        .is_some_and(|s| ocr::travel_title(&s))
+                {
+                    self.pending = None;
+                    return self.travel(v, owners, hit, false);
+                }
                 if self.last_orphan != Some(child) {
                     v.notice(
                         child,
@@ -1011,6 +1060,38 @@ impl AutomationEngine {
         }) {
             v.task_page_visible = true;
             return Ok(None);
+        }
+        if v.c.features.auto_popup_recovery
+            && owner.is_none()
+            && claim.is_none()
+            && self.pending.is_none()
+            && [(3, 4, 4, 2), (92, 4, 4, 2), (3, 91, 6, 4), (90, 91, 6, 4)]
+                .into_iter()
+                .all(|(x, y, w, h)| {
+                    let r = v.region(x, y, w, h);
+                    shaded_backdrop(v.frame, r, r.x + r.width / 2, r.y + r.height / 2)
+                })
+        {
+            let mut hud = false;
+            for id in HUD {
+                if v.visible(id)? {
+                    hud = true;
+                    break;
+                }
+            }
+            if !hud {
+                if self
+                    .panel
+                    .is_some_and(|p| p.id == "invite_popup_marker" && p.closes >= 3)
+                {
+                    return Ok(None);
+                }
+                if v.title(Title::Invite)?
+                    .is_some_and(|s| ocr::invite_title(&s))
+                {
+                    return Ok(self.dismiss(v, "invite_popup_marker", None));
+                }
+            }
         }
         self.panel = None;
         if let Some(p) = self.pending {
@@ -1084,6 +1165,7 @@ impl AutomationEngine {
         v: &mut View<'_, D>,
         marker: &'static str,
         hit: Detection,
+        can_dismiss: bool,
     ) -> Result<Option<Action>> {
         let p = *self.open_panel(marker, v.now);
         if marker == "travel_reward_popup" {
@@ -1096,12 +1178,12 @@ impl AutomationEngine {
             return Ok(None);
         }
         if p.closes > 0 || p.exhausted(v.now) {
-            return Ok(self.dismiss(v, marker, None));
+            return Ok(can_dismiss.then(|| self.dismiss(v, marker, None)).flatten());
         }
         if marker == "travel_select_marker" {
             let selected = v.visible("travel_selected_cancel")?;
             if !selected && p.quick_attempts >= 2 {
-                return Ok(self.dismiss(v, marker, None));
+                return Ok(can_dismiss.then(|| self.dismiss(v, marker, None)).flatten());
             }
             let button = if selected {
                 "travel_confirm_btn"
@@ -1131,7 +1213,7 @@ impl AutomationEngine {
                 }
             }
         }
-        Ok(self.dismiss(v, marker, None))
+        Ok(can_dismiss.then(|| self.dismiss(v, marker, None)).flatten())
     }
 
     fn hud_action<D: VisionDetector + ?Sized>(
@@ -1460,6 +1542,117 @@ mod tests {
             e.offline_reward = true;
             e.double_reward = true;
         }
+    }
+    #[test]
+    fn local_ocr_fallbacks_require_visual_evidence_and_entitlement() -> Result<()> {
+        struct Reader<'a> {
+            visible: &'a [&'static str],
+            text: &'a str,
+            regions: Vec<Rect>,
+        }
+        impl VisionDetector for Reader<'_> {
+            fn detect(
+                &mut self,
+                _frame: &FrameBuffer,
+                id: &'static str,
+            ) -> Result<Option<Detection>> {
+                Ok(self.visible.contains(&id).then_some(Detection {
+                    rect: HIT,
+                    requires_ad_free: false,
+                }))
+            }
+            fn recognize_text(
+                &mut self,
+                _frame: &FrameBuffer,
+                roi: Rect,
+            ) -> Result<Option<String>> {
+                self.regions.push(roi);
+                Ok(Some(self.text.to_owned()))
+            }
+        }
+        for (visible, text, pass, region, expected) in [
+            (
+                &["collect_dishes"][..],
+                "邀请好友",
+                true,
+                None,
+                Some("collect_dishes"),
+            ),
+            (
+                &["claim_reward"],
+                "要不要看点什么",
+                true,
+                Some(Title::Reward),
+                Some("claim_reward"),
+            ),
+            (
+                &["claim_reward"],
+                "要不要看点什么",
+                false,
+                Some(Title::Reward),
+                None,
+            ),
+            (
+                &["jar_claim_reward"],
+                "罐子精灵的礼物",
+                true,
+                Some(Title::Jar),
+                Some("jar_claim_reward"),
+            ),
+            (&["jar_claim_reward"], "", true, Some(Title::Jar), None),
+            (
+                &["travel_depart_btn"],
+                "蓝天旅行社",
+                true,
+                Some(Title::Travel),
+                Some("travel_depart_btn"),
+            ),
+            (
+                &["travel_claim_btn"],
+                "其他",
+                true,
+                Some(Title::Travel),
+                None,
+            ),
+            (
+                &[],
+                "邀请好友",
+                true,
+                Some(Title::Invite),
+                Some("invite_popup_marker"),
+            ),
+        ] {
+            let mut r = Rig::default();
+            r.grant();
+            r.c.tasks.travel_agency = true;
+            r.c.features.auto_daily_tasks = true;
+            r.c.features.auto_popup_recovery = true;
+            r.c.privileges.ad_free_pass = pass;
+            let mut reader = Reader {
+                visible,
+                text,
+                regions: Vec::new(),
+            };
+            let a = r
+                .engine
+                .step(&r.c, &r.frame, &mut reader, &mut r.inputs, r.start)?;
+            assert_eq!(a.map(|a| a.id), expected, "{visible:?}");
+            assert_eq!(
+                reader.regions,
+                region
+                    .map(|title| title.region(&r.frame))
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            );
+            if let Some(action) = a {
+                if region == Some(Title::Invite) {
+                    backdrop(action);
+                } else if region.is_some() {
+                    assert_eq!(action.bounds, HIT);
+                }
+            }
+        }
+        Ok(())
     }
     fn backdrop(a: Action) {
         assert_eq!(a.kind, ActionKind::ClickBackdrop);

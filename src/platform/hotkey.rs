@@ -23,39 +23,7 @@ pub enum HotkeyAction {
     Capture,
 }
 
-/// Canonical (modifier mask, virtual key); MOD_NOREPEAT is a registration
-/// policy, not part of the binding identity. The final token must be F1..F12.
-pub fn parse(text: &str) -> Result<(u32, u32)> {
-    let invalid = || {
-        fail(format_args!(
-            "Invalid hotkey {text:?}; expected [Ctrl+][Alt+][Shift+]F1..F12"
-        ))
-    };
-    let mut tokens = text.split('+').map(str::trim);
-    let key = tokens.next_back().ok_or_else(invalid)?;
-    let vk = (1..=12u32)
-        .find(|n| key.eq_ignore_ascii_case(&format!("F{n}")))
-        .ok_or_else(invalid)?
-        + u32::from(VK_F1.0)
-        - 1;
-    let mut modifiers = 0;
-    for s in tokens {
-        let m = if s.eq_ignore_ascii_case("ctrl") {
-            MOD_CONTROL
-        } else if s.eq_ignore_ascii_case("alt") {
-            MOD_ALT
-        } else if s.eq_ignore_ascii_case("shift") {
-            MOD_SHIFT
-        } else {
-            return Err(invalid());
-        };
-        if modifiers & m.0 != 0 {
-            return Err(invalid());
-        }
-        modifiers |= m.0;
-    }
-    Ok((modifiers, vk))
-}
+pub use crate::config::parse_hotkey as parse;
 
 #[derive(Debug)]
 struct Registrations(usize);

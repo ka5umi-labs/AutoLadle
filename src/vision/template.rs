@@ -121,6 +121,8 @@ struct Definition {
     #[serde(default)]
     min_saturation: f64,
     #[serde(default)]
+    gradient_weight: f64,
+    #[serde(default)]
     requires_ad_free: bool,
 }
 /// For an entity with a speech bubble the useful recognition patch includes sky;
@@ -134,7 +136,7 @@ struct BodyBox {
 #[derive(Debug)]
 struct Entry {
     spec: Definition,
-    originals: Vec<GrayImage>,
+    originals: Vec<Artwork>,
     missing: Vec<String>,
     state: &'static str,
     region: Option<Rect>,
@@ -206,6 +208,7 @@ impl MissMemo {
 /// Construct and retain on the engine thread. Reload by swapping in a freshly loaded cache.
 #[derive(Debug)]
 pub struct TemplateCache {
+    half: RefCell<Vec<u8>>,
     base: (u32, u32),
     calibrate: bool,
     size: Option<(u32, u32)>,
@@ -255,7 +258,33 @@ fn mandatory_ad(id: &str) -> bool {
             | "claim_reward"
     )
 }
-fn decode(path: &Path) -> Result<GrayImage> {
+#[derive(Debug)]
+struct Artwork {
+    gray: GrayImage,
+    alpha: Option<GrayImage>,
+}
+impl Artwork {
+    fn scaled(&self, w: u32, h: u32, filter: FilterType) -> (GrayImage, Option<GrayImage>) {
+        let Some(alpha) = &self.alpha else {
+            return (resize(&self.gray, w, h, filter), None);
+        };
+        if (w, h) == self.gray.dimensions() {
+            return (self.gray.clone(), Some(alpha.clone()));
+        }
+        // Sixteen-bit products retain precision even for antialiased edge pixels.
+        let premul = image::ImageBuffer::from_fn(self.gray.width(), self.gray.height(), |x, y| {
+            image::Luma([u16::from(self.gray[(x, y)][0]) * u16::from(alpha[(x, y)][0])])
+        });
+        let alpha = resize(alpha, w, h, filter);
+        let scaled = resize(&premul, w, h, filter);
+        let gray = GrayImage::from_fn(w, h, |x, y| {
+            let a = u32::from(alpha[(x, y)][0]);
+            image::Luma([((u32::from(scaled[(x, y)][0]) + a / 2) / a.max(1)).min(255) as u8])
+        });
+        (gray, Some(alpha))
+    }
+}
+fn decode(path: &Path) -> Result<Artwork> {
     let decoder = ImageReader::with_format(
         std::io::BufReader::new(fs::File::open(path)?),
         ImageFormat::Png,
@@ -266,24 +295,26 @@ fn decode(path: &Path) -> Result<GrayImage> {
         return Err(invalid(format!("模板过大: {}", path.display())));
     }
     let rgba = DynamicImage::from_decoder(decoder)?.into_rgba8();
-    if rgba.pixels().any(|p| p[3] != 255) {
-        return Err(invalid(format!(
-            "模板含透明像素，请从客户区裁取不透明 PNG: {}",
-            path.display()
-        )));
-    }
-    let gray = GrayImage::from_fn(w, h, |x, y| image::Luma([luma(&rgba.get_pixel(x, y).0)]));
-    if gray
-        .as_raw()
-        .first()
-        .is_none_or(|first| gray.iter().all(|v| v == first))
+    let alpha = rgba
+        .pixels()
+        .any(|p| p[3] != 255)
+        .then(|| GrayImage::from_fn(w, h, |x, y| image::Luma([rgba[(x, y)][3]])));
+    let gray = GrayImage::from_fn(w, h, |x, y| image::Luma([luma(&rgba[(x, y)].0)]));
+    let mut values = gray
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| alpha.as_ref().is_none_or(|a| a.as_raw()[*i] >= 128))
+        .map(|(_, v)| *v);
+    let first = values.next();
+    if (alpha.is_some() && rgba.pixels().filter(|p| p[3] >= 128).take(8).count() < 8)
+        || !values.any(|v| Some(v) != first)
     {
         return Err(invalid(format!(
-            "纯色模板无法计算 ZNCC: {}",
+            "前景像素不足或纯色模板无法计算 ZNCC: {}",
             path.display()
         )));
     }
-    Ok(gray)
+    Ok(Artwork { gray, alpha })
 }
 
 impl TemplateCache {
@@ -309,6 +340,7 @@ impl TemplateCache {
                     .red_dot
                     .is_some_and(|dot| dot.radius == 0 || dot.radius > 64)
                 || !spec.roi.valid(bw, bh)
+                || !(0.0..=1.).contains(&spec.gradient_weight)
                 || !(0.0..=1.).contains(&spec.min_saturation)
                 || !(0. < spec.threshold && spec.threshold <= 1.)
             {
@@ -351,14 +383,14 @@ impl TemplateCache {
                 };
                 if spec
                     .click_bottom_box
-                    .is_some_and(|b| b.width > img.width() || b.height > img.height())
+                    .is_some_and(|b| b.width > img.gray.width() || b.height > img.gray.height())
                 {
                     return Err(invalid(format!(
                         "{}: 点击框超过 PNG 尺寸 ({name})",
                         spec.id
                     )));
                 }
-                source_pixels += img.as_raw().len() as u64;
+                source_pixels += img.gray.len() as u64;
                 if source_pixels > MAX_BANK_PIXELS {
                     return Err(invalid("模板原图总大小过大"));
                 }
@@ -386,6 +418,7 @@ impl TemplateCache {
             );
         }
         Ok(Self {
+            half: RefCell::default(),
             base: (bw, bh),
             calibrate: config.calibration_enabled,
             size: None,
@@ -455,8 +488,8 @@ impl TemplateCache {
             return Ok(());
         }
         self.size = None;
-        if width == 0 || height == 0 {
-            return Err(invalid("客户区尺寸为零"));
+        if width == 0 || height == 0 || width.checked_mul(height).is_none() {
+            return Err(invalid("客户区尺寸无效"));
         }
         let (bw, bh) = self.base;
         let scale = (f64::from(width) / f64::from(bw)).min(f64::from(height) / f64::from(bh));
@@ -477,8 +510,10 @@ impl TemplateCache {
             for original in &e.originals {
                 let mut seen = Vec::with_capacity(FACTORS.len());
                 for raster_scale in calibrated_scales(scale / e.spec.source_scale, self.calibrate) {
-                    let w = (f64::from(original.width()) * raster_scale).round().max(1.) as u32;
-                    let h = (f64::from(original.height()) * raster_scale)
+                    let w = (f64::from(original.gray.width()) * raster_scale)
+                        .round()
+                        .max(1.) as u32;
+                    let h = (f64::from(original.gray.height()) * raster_scale)
                         .round()
                         .max(1.) as u32;
                     if w > region.width || h > region.height || seen.contains(&(w, h)) {
@@ -490,8 +525,10 @@ impl TemplateCache {
                         return Err(invalid(format!("缩放模板缓存超出像素预算: {}", e.spec.id)));
                     }
                     bank_pixels += pixels;
-                    let img = resize(original, w, h, filter);
-                    if let Some(pattern) = Pattern::new(img, width) {
+                    let (img, alpha) = original.scaled(w, h, filter);
+                    if let Some(pattern) =
+                        Pattern::new(img, alpha.as_ref(), width, region, e.spec.gradient_weight)
+                    {
                         e.variants.push(Scaled {
                             pattern,
                             scale: raster_scale,
@@ -533,14 +570,23 @@ impl TemplateCache {
         if e.miss.borrow().unchanged(frame, region, color) {
             return None;
         }
-        let search = |p: &Scaled| {
+        let mut half = self.half.borrow_mut();
+        let mut filled = false;
+        let mut search = |p: &Scaled| {
+            if !filled && p.pattern.uses_pyramid() {
+                super::matcher::downsample(frame, region, &mut half);
+                filled = true;
+            }
             p.pattern.search(
                 frame,
                 region,
-                e.spec.threshold,
-                e.spec.min_saturation,
-                e.spec.red_dot.map(|d| d.scaled(p.scale)),
-                e.spec.color_filter,
+                &half,
+                super::matcher::Gates {
+                    threshold: e.spec.threshold,
+                    min_sat: e.spec.min_saturation,
+                    dot: e.spec.red_dot.map(|d| d.scaled(p.scale)),
+                    filter: e.spec.color_filter,
+                },
             )
         };
         let preferred = e.locked.get();
@@ -619,5 +665,52 @@ impl TemplateCache {
             width,
             height,
         })
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+    #[test]
+    fn transparent_rgb_cannot_bleed_into_resized_foreground() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("mask.png");
+        let mut first = None;
+        for background in [0, 255] {
+            image::RgbaImage::from_fn(20, 20, |x, y| {
+                let alpha = if (4..15).contains(&x) && y > 3 {
+                    if x == 4 { 130 } else { 255 }
+                } else {
+                    0
+                };
+                let v = if alpha == 0 {
+                    background
+                } else {
+                    (x * 9 + y * 5) as u8
+                };
+                image::Rgba([v, v, v, alpha])
+            })
+            .save(&path)?;
+            let scaled = decode(&path)?.scaled(17, 23, FilterType::Triangle);
+            if let Some(reference) = &first {
+                assert_eq!(&scaled, reference);
+            } else {
+                first = Some(scaled);
+            }
+        }
+        for n in [0, 4, 12] {
+            image::RgbaImage::from_fn(10, 10, |x, y| {
+                let fg = y * 10 + x < n;
+                image::Rgba([
+                    if fg { 20 } else { x as u8 },
+                    40,
+                    20,
+                    if fg { 255 } else { 0 },
+                ])
+            })
+            .save(&path)?;
+            assert!(decode(&path).is_err());
+        }
+        Ok(())
     }
 }
