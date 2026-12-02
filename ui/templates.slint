@@ -114,11 +114,11 @@ export component TemplatesPage inherits VerticalLayout {
             spacing: 8px;
 
             HorizontalLayout {
-                alignment: space-between;
                 spacing: 10px;
 
                 Text {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     text: AppState.preview-path;
                     font-family: Theme.mono-font;
                     font-size: 11.5px;
@@ -318,9 +318,8 @@ export component TemplatesPage inherits VerticalLayout {
                     }
 
                     // Live annotation telemetry strip
-                    HorizontalLayout {
-                        alignment: space-between;
-                        spacing: 10px;
+                    VerticalLayout {
+                        spacing: 4px;
 
                         Text {
                             text: "原图 " + AppState.preview-orig-width + " × " + AppState.preview-orig-height + " px  ·  游戏画布 "
@@ -329,16 +328,23 @@ export component TemplatesPage inherits VerticalLayout {
                             font-family: Theme.mono-font;
                             font-size: 11px;
                             color: Theme.text-secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
 
                         Text {
                             text: root.cursor-inside && preview-ta.has-hover
                                 ? ("光标客户区 (" + root.cursor-client-x + ", " + root.cursor-client-y + ")  ·  ("
-                                    + root.cursor-pct-x + "%, " + root.cursor-pct-y + "%)")
-                                : "悬停在缩略图上查看实时坐标";
+                                    + root.cursor-pct-x + "%, " + root.cursor-pct-y + "%)"
+                                    + (AppState.preview-chrome-top > 0
+                                        ? ("  ·  画布 y=" + max(0, root.cursor-client-y - AppState.preview-chrome-top))
+                                        : ""))
+                                : "悬停在缩略图上查看实时像素坐标";
                             font-family: Theme.mono-font;
                             font-size: 11px;
                             color: root.cursor-inside && preview-ta.has-hover ? Theme.accent : Theme.text-muted;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
                         }
                     }
                 }
@@ -413,9 +419,13 @@ export component TemplatesPage inherits VerticalLayout {
 
                     for row in AppState.templates: Rectangle {
                         border-radius: 7px;
-                        background: row.missing ? Theme.warn-soft : Theme.bg-card;
+                        background: row.missing ? Theme.warn-soft
+                            : row.overridden ? Theme.accent-soft
+                            : Theme.bg-card;
                         border-width: 1px;
-                        border-color: row.missing ? Theme.warn-border : Theme.border-subtle;
+                        border-color: row.missing ? Theme.warn-border
+                            : row.overridden ? Theme.accent-border
+                            : Theme.border-subtle;
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -424,27 +434,34 @@ export component TemplatesPage inherits VerticalLayout {
                             padding-bottom: 7px;
                             spacing: 10px;
 
-                            if row.id != "": Rectangle {
-                                width: 62px;
-                                height: 20px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 5px;
-                                background: row.missing ? Theme.warn-soft : Theme.accent-soft;
-                                border-width: 1px;
-                                border-color: row.missing ? Theme.warn-border : Theme.accent-border;
+                            if row.id != "": VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 68px;
+                                    height: 20px;
+                                    border-radius: 5px;
+                                    background: row.missing ? Theme.warn-soft
+                                        : row.overridden ? Theme.accent
+                                        : Theme.accent-soft;
+                                    border-width: row.overridden ? 0px : 1px;
+                                    border-color: row.missing ? Theme.warn-border : Theme.accent-border;
 
-                                Text {
-                                    text: row.state;
-                                    font-size: 10.5px;
-                                    font-weight: 700;
-                                    color: row.missing ? Theme.warn : Theme.accent;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                    Text {
+                                        text: row.state;
+                                        font-size: 10.5px;
+                                        font-weight: 700;
+                                        color: row.missing ? Theme.warn
+                                            : row.overridden ? Theme.accent-fg
+                                            : Theme.accent;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
 
                             if row.id != "": Text {
                                 horizontal-stretch: 2;
+                                min-width: 0px;
                                 text: row.id;
                                 font-family: Theme.mono-font;
                                 font-size: 12px;
@@ -456,11 +473,13 @@ export component TemplatesPage inherits VerticalLayout {
 
                             if row.id != "": Text {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
                                 text: row.anchor;
                                 font-family: Theme.mono-font;
                                 font-size: 11.5px;
                                 color: Theme.text-secondary;
                                 vertical-alignment: center;
+                                overflow: elide;
                             }
 
                             if row.id != "": Text {
@@ -472,13 +491,17 @@ export component TemplatesPage inherits VerticalLayout {
                                 vertical-alignment: center;
                             }
 
-                            if row.id != "": StatusPill {
-                                text: row.ad-free ? "需免广告" : "通用";
-                                tone: row.ad-free ? "warn" : "muted";
+                            if row.id != "": VerticalLayout {
+                                alignment: center;
+                                StatusPill {
+                                    text: row.ad-free ? "需免广告" : "通用";
+                                    tone: row.ad-free ? "warn" : "muted";
+                                }
                             }
 
                             if row.id == "": Text {
                                 horizontal-stretch: 1;
+                                min-width: 0px;
                                 text: row.raw;
                                 font-size: 12px;
                                 color: row.missing ? Theme.warn : Theme.text-primary;

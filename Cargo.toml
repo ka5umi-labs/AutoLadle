@@ -5,7 +5,7 @@ edition = "2024"
 description = "Window-scoped visual automation for Cats & Soup"
 
 [dependencies]
-slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "compat-1-2"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "renderer-software", "software-renderer-path", "compat-1-2"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rand = { version = "0.9", features = ["small_rng"] }
 serde = { version = "1", features = ["derive"] }

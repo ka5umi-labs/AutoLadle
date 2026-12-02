@@ -66,6 +66,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "自动升级";
                 description: "持续检测并升级设施等级";
                 checked <=> AppState.draft-auto-upgrade;
@@ -74,6 +75,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "研究食谱";
                 description: "自动升级推荐食谱提升售价";
                 checked <=> AppState.draft-auto-recipe-upgrade;
@@ -86,6 +88,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "第一格连点售卖料理";
                 description: "底栏出现可售料理时，在左下角第一格原地连点售卖";
                 checked <=> AppState.draft-auto-collect-dishes;
@@ -94,6 +97,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "日常与常驻玩法";
                 description: "每日任务、成就、邮件与蓝天旅行社";
                 checked <=> AppState.draft-auto-daily-tasks;
@@ -106,6 +110,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "随机事件";
                 description: "自动响应热气球、礼物、毛球玩耍及免广事件";
                 checked <=> AppState.draft-auto-random-events;
@@ -114,6 +119,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "异常弹窗恢复";
                 description: "误入商城、设置、活动推广或邀请弹窗时点击暗色遮罩退出";
                 checked <=> AppState.draft-auto-popup-recovery;
@@ -196,7 +202,7 @@ export component FeaturesPage inherits VerticalLayout {
                     max: 2000;
                     value <=> AppState.draft-long-press-min-ms;
                     enabled: upgrade-enabled;
-                    edited(_) => { AppState.draft-edited(); }
+                    edited(_) => { AppState.slider-edited("long_press_min_ms"); }
                 }
             }
         }
@@ -213,6 +219,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "每日任务";
                 checked <=> AppState.draft-task-daily-mission;
                 enabled: AppState.draft-auto-daily-tasks;
@@ -221,6 +228,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "成就";
                 checked <=> AppState.draft-task-achievement;
                 enabled: AppState.draft-auto-daily-tasks;
@@ -233,6 +241,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "邮件与礼物";
                 checked <=> AppState.draft-task-mail-or-gift;
                 enabled: AppState.draft-auto-daily-tasks;
@@ -241,6 +250,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "蓝天旅行社（领奖与一键派出）";
                 description: "自动领取完成旅行奖励并一键派出猫咪；不点击底部刷新与广告补次";
                 checked <=> AppState.draft-task-travel-agency;
@@ -276,6 +286,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "热气球";
                 checked <=> AppState.draft-event-hot-air-balloon;
                 enabled: AppState.draft-auto-random-events;
@@ -284,6 +295,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "猫咪礼物（免广可全部领取）";
                 description: "自动挑选礼盒；未开启免广告时领取 1 份免费礼物后安全关闭";
                 checked <=> AppState.draft-event-cat-gift;
@@ -297,6 +309,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "毛球玩耍";
                 description: "自动选择毛球玩具按黄色箭头方向在框内安全拖动，完成后衔接喂食";
                 checked <=> AppState.draft-event-cat-play;
@@ -306,6 +319,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "摄影任务";
                 checked <=> AppState.draft-event-camera-mission;
                 enabled: AppState.draft-auto-random-events;
@@ -318,6 +332,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "自动喂食（无免广仅免费）";
                 description: "有免广权益时选绿色喂食 x2；无权益只选青绿色免费按钮";
                 checked <=> AppState.draft-event-cat-feed;
@@ -327,6 +342,7 @@ export component FeaturesPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "收取闪电食谱泡泡";
                 checked <=> AppState.draft-event-recipe-bubble;
                 enabled: AppState.draft-auto-random-events;
@@ -369,6 +385,7 @@ export component FeaturesPage inherits VerticalLayout {
 
                     ToggleRow {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "青蛙王子";
                         recessed: false;
                         checked <=> AppState.draft-event-frog-prince;
@@ -378,6 +395,7 @@ export component FeaturesPage inherits VerticalLayout {
 
                     ToggleRow {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "蝴蝶";
                         recessed: false;
                         checked <=> AppState.draft-event-butterfly;
@@ -391,6 +409,7 @@ export component FeaturesPage inherits VerticalLayout {
 
                     ToggleRow {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "活动蜗牛";
                         recessed: false;
                         checked <=> AppState.draft-event-event-snail;
@@ -400,6 +419,7 @@ export component FeaturesPage inherits VerticalLayout {
 
                     ToggleRow {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "离线收益";
                         recessed: false;
                         checked <=> AppState.draft-event-offline-reward;
@@ -413,6 +433,7 @@ export component FeaturesPage inherits VerticalLayout {
 
                     ToggleRow {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "罐子精灵";
                         recessed: false;
                         checked <=> AppState.draft-event-jar-fairy;
@@ -422,6 +443,7 @@ export component FeaturesPage inherits VerticalLayout {
 
                     ToggleRow {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "双倍奖励";
                         recessed: false;
                         checked <=> AppState.draft-event-double-reward;

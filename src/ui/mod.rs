@@ -21,7 +21,9 @@ use crate::{
     engine::worker::{Command, Event, Runtime},
     error::{AppError, Result},
 };
-use slint::{CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak,
+};
 
 #[expect(
     missing_debug_implementations,
@@ -51,7 +53,9 @@ struct PumpGuard;
 impl Drop for PumpGuard {
     fn drop(&mut self) {
         EVENT_PUMP.with(|slot| {
-            *slot.borrow_mut() = None;
+            if let Ok(mut guard) = slot.try_borrow_mut() {
+                *guard = None;
+            }
         });
     }
 }
@@ -61,7 +65,11 @@ fn schedule_pump(scheduled: &Arc<AtomicBool>) {
         let flag = Arc::clone(scheduled);
         if let Err(err) = slint::invoke_from_event_loop(move || {
             flag.store(false, Ordering::Release);
-            let pump = EVENT_PUMP.with(|slot| slot.borrow().as_ref().map(Rc::clone));
+            let pump = EVENT_PUMP.with(|slot| {
+                slot.try_borrow()
+                    .ok()
+                    .and_then(|guard| guard.as_ref().map(Rc::clone))
+            });
             if let Some(callback) = pump {
                 callback();
             }
@@ -79,9 +87,26 @@ fn resolve_display_path(path: &Path) -> String {
     }
 }
 
+fn with_console_mut<R>(
+    cell: &RefCell<Console>,
+    action: &'static str,
+    f: impl FnOnce(&mut Console) -> R,
+) -> Option<R> {
+    match cell.try_borrow_mut() {
+        Ok(mut guard) => Some(f(&mut guard)),
+        Err(err) => {
+            tracing::warn!("界面回调重入已跳过（{action}）：{err}");
+            None
+        }
+    }
+}
+
 struct Console {
-    window: AppWindow,
+    // Weak handle avoids an `AppWindow -> callback -> Rc<RefCell<Console>> -> AppWindow` cycle,
+    // ensuring `Console` and `Runtime::drop` execute cleanly when the UI exits.
+    window: Weak<AppWindow>,
     draft_base: AppConfig,
+    slider_touches: binding::SliderTouches,
     active: AppConfig,
     path: PathBuf,
     display_path: String,
@@ -101,7 +126,7 @@ struct Console {
 }
 
 impl Console {
-    fn new(window: AppWindow, config: AppConfig, path: PathBuf) -> Result<Self> {
+    fn new(window: &AppWindow, config: AppConfig, path: PathBuf) -> Result<Self> {
         let wake_scheduled = Arc::new(AtomicBool::new(false));
         let runtime_wake = Arc::clone(&wake_scheduled);
         let runtime = Runtime::start(config.clone(), move || schedule_pump(&runtime_wake))?;
@@ -125,8 +150,9 @@ impl Console {
         binding::push_draft_to_ui(&state, &config);
 
         let mut console = Self {
-            window,
+            window: window.as_weak(),
             draft_base: config.clone(),
+            slider_touches: binding::SliderTouches::default(),
             active: config,
             path,
             display_path,
@@ -166,6 +192,10 @@ impl Console {
         Ok(console)
     }
 
+    fn upgrade_window(&self) -> Option<AppWindow> {
+        self.window.upgrade()
+    }
+
     fn record(&mut self, warning: bool, text: String) {
         if self.log_model.row_count() >= LOG_LIMIT {
             let _dropped = self.log_model.remove(0);
@@ -176,19 +206,33 @@ impl Console {
             text: SharedString::from(text),
         });
         self.log_revision = self.log_revision.wrapping_add(1);
-        let state = self.window.global::<AppState<'_>>();
-        state.set_log_count(i32::try_from(self.log_model.row_count()).unwrap_or(i32::MAX));
-        state.set_log_revision(self.log_revision);
+        if let Some(win) = self.upgrade_window() {
+            let state = win.global::<AppState<'_>>();
+            state.set_log_count(i32::try_from(self.log_model.row_count()).unwrap_or(i32::MAX));
+            state.set_log_revision(self.log_revision);
+        }
+    }
+
+    fn clear_logs(&mut self) {
+        self.log_model.set_vec(Vec::new());
+        self.log_revision = self.log_revision.wrapping_add(1);
+        if let Some(win) = self.upgrade_window() {
+            let state = win.global::<AppState<'_>>();
+            state.set_log_count(0);
+            state.set_log_revision(self.log_revision);
+        }
     }
 
     fn notify(&mut self, warning: bool, text: String) {
         if warning {
             tracing::warn!("{text}");
         }
-        let state = self.window.global::<AppState<'_>>();
-        state.set_notice_warning(warning);
-        state.set_notice_text(SharedString::from(text.as_str()));
-        state.set_notice_visible(true);
+        if let Some(win) = self.upgrade_window() {
+            let state = win.global::<AppState<'_>>();
+            state.set_notice_warning(warning);
+            state.set_notice_text(SharedString::from(text.as_str()));
+            state.set_notice_visible(true);
+        }
         self.record(warning, text);
     }
 
@@ -205,13 +249,27 @@ impl Console {
     fn set_dirty(&mut self, value: bool) {
         if self.dirty != value {
             self.dirty = value;
-            self.window.global::<AppState<'_>>().set_dirty(value);
+            if let Some(win) = self.upgrade_window() {
+                win.global::<AppState<'_>>().set_dirty(value);
+            }
         }
     }
 
+    fn mark_slider_touched(&mut self, field: &str) {
+        match field {
+            "long_press_min_ms" => self.slider_touches.long_press_min_ms = true,
+            "click_margin_pct" => self.slider_touches.click_margin_pct = true,
+            _ => {}
+        }
+        self.set_dirty(true);
+    }
+
     fn sync_preview(&self) {
+        let Some(win) = self.upgrade_window() else {
+            return;
+        };
         let snap = self.samples.snapshot();
-        let state = self.window.global::<AppState<'_>>();
+        let state = win.global::<AppState<'_>>();
         state.set_preview_has_path(snap.has_path);
         state.set_preview_path(SharedString::from(snap.path_text));
         state.set_preview_loading(snap.loading);
@@ -260,23 +318,29 @@ impl Console {
                 match self.runtime.events.try_recv() {
                     Ok(Event::Running(flag)) => {
                         self.running = flag;
-                        self.window.global::<AppState<'_>>().set_running(flag);
+                        if let Some(win) = self.upgrade_window() {
+                            win.global::<AppState<'_>>().set_running(flag);
+                        }
                     }
                     Ok(Event::Window(info)) => {
                         let (line1, line2, locked) = binding::split_window_info(&info);
-                        let state = self.window.global::<AppState<'_>>();
-                        state.set_window_line_1(SharedString::from(line1));
-                        state.set_window_line_2(SharedString::from(line2));
-                        state.set_window_locked(locked);
+                        if let Some(win) = self.upgrade_window() {
+                            let state = win.global::<AppState<'_>>();
+                            state.set_window_line_1(SharedString::from(line1));
+                            state.set_window_line_2(SharedString::from(line2));
+                            state.set_window_locked(locked);
+                        }
                     }
                     Ok(Event::Stats { scans, actions }) => {
-                        let state = self.window.global::<AppState<'_>>();
-                        state.set_scans_text(SharedString::from(scans.to_string()));
-                        state.set_actions_text(SharedString::from(actions.to_string()));
+                        if let Some(win) = self.upgrade_window() {
+                            let state = win.global::<AppState<'_>>();
+                            state.set_scans_text(SharedString::from(scans.to_string()));
+                            state.set_actions_text(SharedString::from(actions.to_string()));
+                        }
                     }
                     Ok(Event::Log { warning, text }) => {
-                        if warning {
-                            let state = self.window.global::<AppState<'_>>();
+                        if warning && let Some(win) = self.upgrade_window() {
+                            let state = win.global::<AppState<'_>>();
                             state.set_notice_warning(true);
                             state.set_notice_text(SharedString::from(text.as_str()));
                             state.set_notice_visible(true);
@@ -292,10 +356,12 @@ impl Console {
                         let total = rows.len();
                         let ready = total.saturating_sub(missing);
                         self.template_model.set_vec(rows);
-                        let state = self.window.global::<AppState<'_>>();
-                        state.set_templates_ready(i32::try_from(ready).unwrap_or(0));
-                        state.set_templates_missing(i32::try_from(missing).unwrap_or(0));
-                        state.set_templates_total(i32::try_from(total).unwrap_or(0));
+                        if let Some(win) = self.upgrade_window() {
+                            let state = win.global::<AppState<'_>>();
+                            state.set_templates_ready(i32::try_from(ready).unwrap_or(0));
+                            state.set_templates_missing(i32::try_from(missing).unwrap_or(0));
+                            state.set_templates_total(i32::try_from(total).unwrap_or(0));
+                        }
                     }
                     Ok(Event::Captured(path)) => {
                         self.notify(false, format!("已保存客户区截图：{}", path.display()));
@@ -305,9 +371,11 @@ impl Console {
                     Ok(Event::Exited) => {
                         self.disconnected = true;
                         self.running = false;
-                        let state = self.window.global::<AppState<'_>>();
-                        state.set_disconnected(true);
-                        state.set_running(false);
+                        if let Some(win) = self.upgrade_window() {
+                            let state = win.global::<AppState<'_>>();
+                            state.set_disconnected(true);
+                            state.set_running(false);
+                        }
                         should_quit = true;
                         break;
                     }
@@ -315,9 +383,11 @@ impl Console {
                     Err(TryRecvError::Disconnected) => {
                         self.disconnected = true;
                         self.running = false;
-                        let state = self.window.global::<AppState<'_>>();
-                        state.set_disconnected(true);
-                        state.set_running(false);
+                        if let Some(win) = self.upgrade_window() {
+                            let state = win.global::<AppState<'_>>();
+                            state.set_disconnected(true);
+                            state.set_running(false);
+                        }
                         self.notify(true, "引擎事件通道已断开，请关闭后重新启动应用。".into());
                         if self.exiting {
                             should_quit = true;
@@ -338,10 +408,14 @@ impl Console {
         if !self.exiting {
             if self.send(Command::Exit) {
                 self.exiting = true;
-                self.window.global::<AppState<'_>>().set_exiting(true);
+                if let Some(win) = self.upgrade_window() {
+                    win.global::<AppState<'_>>().set_exiting(true);
+                }
             } else {
                 self.disconnected = true;
-                self.window.global::<AppState<'_>>().set_disconnected(true);
+                if let Some(win) = self.upgrade_window() {
+                    win.global::<AppState<'_>>().set_disconnected(true);
+                }
                 return true;
             }
         }
@@ -349,9 +423,12 @@ impl Console {
     }
 
     fn save_config(&mut self) {
+        let Some(win) = self.upgrade_window() else {
+            return;
+        };
         let draft = {
-            let state = self.window.global::<AppState<'_>>();
-            binding::read_draft_from_ui(&state, &self.draft_base)
+            let state = win.global::<AppState<'_>>();
+            binding::read_draft_from_ui(&state, &self.draft_base, self.slider_touches)
         };
         let cfg = match draft.and_then(|c| c.validate().map(|()| c)) {
             Ok(cfg) => cfg,
@@ -365,13 +442,12 @@ impl Console {
             return;
         }
         self.config_on_disk = true;
-        self.window
-            .global::<AppState<'_>>()
-            .set_config_on_disk(true);
+        win.global::<AppState<'_>>().set_config_on_disk(true);
         if self.send(Command::Configure(Box::new(cfg.clone()))) {
             self.draft_base = cfg.clone();
+            self.slider_touches = binding::SliderTouches::default();
             self.active = cfg;
-            let state = self.window.global::<AppState<'_>>();
+            let state = win.global::<AppState<'_>>();
             binding::push_active_summary(&state, &self.active);
             binding::push_draft_to_ui(&state, &self.draft_base);
             self.set_dirty(false);
@@ -385,13 +461,17 @@ impl Console {
     }
 
     fn reload_config(&mut self) {
+        let Some(win) = self.upgrade_window() else {
+            return;
+        };
         match AppConfig::load(&self.path) {
             Ok(cfg) => {
                 if self.send(Command::Configure(Box::new(cfg.clone()))) {
                     self.draft_base = cfg.clone();
+                    self.slider_touches = binding::SliderTouches::default();
                     self.active = cfg;
                     self.config_on_disk = true;
-                    let state = self.window.global::<AppState<'_>>();
+                    let state = win.global::<AppState<'_>>();
                     state.set_config_on_disk(true);
                     binding::push_active_summary(&state, &self.active);
                     binding::push_draft_to_ui(&state, &self.draft_base);
@@ -405,16 +485,21 @@ impl Console {
 
     fn reset_defaults(&mut self) {
         self.draft_base = AppConfig::default();
-        let state = self.window.global::<AppState<'_>>();
-        binding::push_draft_to_ui(&state, &self.draft_base);
+        self.slider_touches = binding::SliderTouches::default();
+        if let Some(win) = self.upgrade_window() {
+            let state = win.global::<AppState<'_>>();
+            binding::push_draft_to_ui(&state, &self.draft_base);
+        }
         self.set_dirty(true);
         self.notify(false, "草稿已恢复默认；尚未保存或应用。".into());
     }
 
     fn open_template_dir(&mut self) {
+        let Some(win) = self.upgrade_window() else {
+            return;
+        };
         let manifest = PathBuf::from(
-            self.window
-                .global::<AppState<'_>>()
+            win.global::<AppState<'_>>()
                 .get_draft_manifest_path()
                 .as_str(),
         );
@@ -428,8 +513,10 @@ impl Console {
     }
 }
 
-fn close_ui(window: &AppWindow) {
-    if let Err(err) = window.hide() {
+fn close_ui(window: &Weak<AppWindow>) {
+    if let Some(win) = window.upgrade()
+        && let Err(err) = win.hide()
+    {
         tracing::warn!("隐藏窗口失败：{err}");
     }
     if let Err(err) = slint::quit_event_loop() {
@@ -443,34 +530,38 @@ fn wire_callbacks(window: &AppWindow, console: &Rc<RefCell<Console>>) {
     {
         let app = Rc::clone(console);
         state.on_page_selected(move |page| {
-            let mut guard = app.borrow_mut();
-            guard.active_page = page;
-            guard.window.global::<AppState<'_>>().set_active_page(page);
-            guard.poll_samples();
+            let _ran = with_console_mut(&app, "page_selected", |guard| {
+                guard.active_page = page;
+                if let Some(win) = guard.upgrade_window() {
+                    win.global::<AppState<'_>>().set_active_page(page);
+                }
+                guard.poll_samples();
+            });
         });
     }
 
     {
         let app = Rc::clone(console);
         state.on_toggle_running(move || {
-            let mut guard = app.borrow_mut();
-            if guard.disconnected || guard.exiting {
-                return;
-            }
-            let cmd = if guard.running {
-                Command::Pause
-            } else {
-                Command::Resume
-            };
-            let _sent = guard.send(cmd);
+            let _ran = with_console_mut(&app, "toggle_running", |guard| {
+                if guard.disconnected || guard.exiting {
+                    return;
+                }
+                let cmd = if guard.running {
+                    Command::Pause
+                } else {
+                    Command::Resume
+                };
+                let _sent = guard.send(cmd);
+            });
         });
     }
 
     {
         let app = Rc::clone(console);
-        let win = window.clone_strong();
+        let win = window.as_weak();
         state.on_safe_exit(move || {
-            if app.borrow_mut().request_exit() {
+            if with_console_mut(&app, "safe_exit", Console::request_exit) == Some(true) {
                 close_ui(&win);
             }
         });
@@ -479,106 +570,122 @@ fn wire_callbacks(window: &AppWindow, console: &Rc<RefCell<Console>>) {
     {
         let app = Rc::clone(console);
         state.on_refresh_window(move || {
-            let _sent = app.borrow_mut().send(Command::Refresh);
+            let _ran = with_console_mut(&app, "refresh_window", |guard| {
+                let _sent = guard.send(Command::Refresh);
+            });
         });
     }
 
     {
         let app = Rc::clone(console);
         state.on_capture_frame(move || {
-            let _sent = app.borrow_mut().send(Command::Capture);
+            let _ran = with_console_mut(&app, "capture_frame", |guard| {
+                let _sent = guard.send(Command::Capture);
+            });
         });
     }
 
     {
         let app = Rc::clone(console);
         state.on_open_template_dir(move || {
-            app.borrow_mut().open_template_dir();
+            let _ran = with_console_mut(&app, "open_template_dir", Console::open_template_dir);
         });
     }
 
     {
         let app = Rc::clone(console);
         state.on_reload_templates(move || {
-            let _sent = app.borrow_mut().send(Command::ReloadTemplates);
+            let _ran = with_console_mut(&app, "reload_templates", |guard| {
+                let _sent = guard.send(Command::ReloadTemplates);
+            });
         });
     }
 
     {
         let app = Rc::clone(console);
         state.on_clear_logs(move || {
-            let guard = app.borrow_mut();
-            guard.log_model.set_vec(Vec::new());
-            guard.window.global::<AppState<'_>>().set_log_count(0);
+            let _ran = with_console_mut(&app, "clear_logs", Console::clear_logs);
         });
     }
 
     {
-        let app = Rc::clone(console);
+        let win = window.as_weak();
         state.on_dismiss_notice(move || {
-            app.borrow()
-                .window
-                .global::<AppState<'_>>()
-                .set_notice_visible(false);
-        });
-    }
-
-    {
-        let app = Rc::clone(console);
-        state.on_save_config(move || {
-            app.borrow_mut().save_config();
-        });
-    }
-
-    {
-        let app = Rc::clone(console);
-        state.on_reload_config(move || {
-            app.borrow_mut().reload_config();
-        });
-    }
-
-    {
-        let app = Rc::clone(console);
-        state.on_reset_defaults(move || {
-            app.borrow_mut().reset_defaults();
-        });
-    }
-
-    {
-        let app = Rc::clone(console);
-        state.on_toggle_theme(move || {
-            let guard = app.borrow();
-            let theme = guard.window.global::<Theme<'_>>();
-            theme.set_dark_mode(!theme.get_dark_mode());
-        });
-    }
-
-    {
-        let app = Rc::clone(console);
-        state.on_draft_edited(move || {
-            app.borrow_mut().set_dirty(true);
-        });
-    }
-
-    {
-        let app = Rc::clone(console);
-        state.on_nudge_number(move |field, delta| {
-            let mut guard = app.borrow_mut();
-            let changed = {
-                let state = guard.window.global::<AppState<'_>>();
-                binding::apply_nudge(&state, &guard.draft_base, field.as_str(), delta)
-            };
-            if changed {
-                guard.set_dirty(true);
+            if let Some(win) = win.upgrade() {
+                win.global::<AppState<'_>>().set_notice_visible(false);
             }
         });
     }
 
     {
         let app = Rc::clone(console);
-        let win = window.clone_strong();
+        state.on_save_config(move || {
+            let _ran = with_console_mut(&app, "save_config", Console::save_config);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_reload_config(move || {
+            let _ran = with_console_mut(&app, "reload_config", Console::reload_config);
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_reset_defaults(move || {
+            let _ran = with_console_mut(&app, "reset_defaults", Console::reset_defaults);
+        });
+    }
+
+    {
+        let win = window.as_weak();
+        state.on_toggle_theme(move || {
+            if let Some(win) = win.upgrade() {
+                let theme = win.global::<Theme<'_>>();
+                theme.set_dark_mode(!theme.get_dark_mode());
+            }
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_draft_edited(move || {
+            let _ran = with_console_mut(&app, "draft_edited", |guard| {
+                guard.set_dirty(true);
+            });
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_slider_edited(move |field| {
+            let _ran = with_console_mut(&app, "slider_edited", |guard| {
+                guard.mark_slider_touched(field.as_str());
+            });
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        state.on_nudge_number(move |field, delta| {
+            let _ran = with_console_mut(&app, "nudge_number", |guard| {
+                let changed = guard.upgrade_window().is_some_and(|win| {
+                    let state = win.global::<AppState<'_>>();
+                    binding::apply_nudge(&state, &guard.draft_base, field.as_str(), delta)
+                });
+                if changed {
+                    guard.set_dirty(true);
+                }
+            });
+        });
+    }
+
+    {
+        let app = Rc::clone(console);
+        let win = window.as_weak();
         window.window().on_close_requested(move || {
-            if app.borrow_mut().request_exit() {
+            if with_console_mut(&app, "close_requested", Console::request_exit) == Some(true) {
                 close_ui(&win);
                 CloseRequestResponse::HideWindow
             } else {
@@ -591,29 +698,204 @@ fn wire_callbacks(window: &AppWindow, console: &Rc<RefCell<Console>>) {
 /// Launch the native Slint UI. The worker always starts paused.
 pub fn launch(config: AppConfig, path: PathBuf) -> Result<()> {
     let window = AppWindow::new().map_err(|err| AppError::Ui(err.to_string()))?;
-    let console = Rc::new(RefCell::new(Console::new(
-        window.clone_strong(),
-        config,
-        path,
-    )?));
+    let console = Rc::new(RefCell::new(Console::new(&window, config, path)?));
 
-    let pump_console = Rc::clone(&console);
-    let pump_window = window.clone_strong();
+    let pump_console = Rc::downgrade(&console);
+    let pump_window = window.as_weak();
     let _pump_guard = PumpGuard;
     EVENT_PUMP.with(|slot| {
-        *slot.borrow_mut() = Some(Rc::new(move || {
-            if pump_console.borrow_mut().drain() {
-                close_ui(&pump_window);
-            }
-        }));
+        if let Ok(mut guard) = slot.try_borrow_mut() {
+            *guard = Some(Rc::new(move || {
+                if let Some(app) = pump_console.upgrade()
+                    && with_console_mut(&app, "event_pump", Console::drain) == Some(true)
+                {
+                    close_ui(&pump_window);
+                }
+            }));
+        }
     });
 
     wire_callbacks(&window, &console);
     // Drain any initial events emitted before the pump was registered.
-    if console.borrow_mut().drain() {
-        close_ui(&window);
+    if with_console_mut(&console, "initial_drain", Console::drain) == Some(true) {
+        close_ui(&window.as_weak());
         return Ok(());
     }
 
     window.run().map_err(|err| AppError::Ui(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::UpgradeMode;
+    use slint::platform::{
+        Platform, WindowAdapter,
+        software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+    };
+
+    struct TestPlatform;
+
+    impl Platform for TestPlatform {
+        fn create_window_adapter(
+            &self,
+        ) -> std::result::Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+            Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+        }
+    }
+
+    // Slint contexts are thread-affine; install the software test platform once and run all
+    // AppWindow state, callback, and lifecycle assertions sequentially on one thread.
+    #[test]
+    fn ui_draft_roundtrip_nudge_bounds_and_drop_lifecycle() -> Result<()> {
+        let _installed = slint::platform::set_platform(Box::new(TestPlatform));
+
+        // 1. Full AppConfig round-trip + slider touched vs untouched semantics
+        {
+            let window = AppWindow::new().map_err(|e| AppError::Ui(e.to_string()))?;
+            let state = window.global::<AppState<'_>>();
+
+            let mut custom = AppConfig::default();
+            custom.privileges.ad_free_pass = true;
+            custom.features.auto_upgrade = false;
+            custom.features.auto_recipe_upgrade = true;
+            custom.features.auto_collect_dishes = false;
+            custom.features.auto_daily_tasks = false;
+            custom.features.auto_random_events = true;
+            custom.features.auto_popup_recovery = false;
+            custom.upgrade.mode = UpgradeMode::Click;
+            // Intentionally outside the UI slider range [250, 2000] to verify untouched preservation.
+            custom.upgrade.long_press_min_ms = 100;
+            custom.upgrade.long_press_max_ms = 900;
+            custom.upgrade.cooldown_ms = 2400;
+            custom.tasks.daily_mission = false;
+            custom.tasks.achievement = true;
+            custom.tasks.mail_or_gift = false;
+            custom.tasks.travel_agency = true;
+            custom.random_events.butterfly = true;
+            custom.random_events.event_snail = true;
+            custom.random_events.offline_reward = true;
+            custom.random_events.recipe_bubble = false;
+            custom.random_events.cat_feed = false;
+            custom.random_events.cat_gift = false;
+            custom.random_events.cat_play = false;
+            custom.random_events.hot_air_balloon = false;
+            custom.random_events.camera_mission = false;
+            custom.random_events.frog_prince = true;
+            custom.random_events.jar_fairy = true;
+            custom.random_events.double_reward = true;
+            custom.anti_detect.scan_interval_min_ms = 950;
+            custom.anti_detect.scan_interval_max_ms = 1850;
+            // Sub-percent precision preserved when untouched.
+            custom.anti_detect.click_inner_margin_ratio = 0.184;
+            custom.anti_detect.smooth_move = false;
+            custom.anti_detect.smooth_move_steps = 9;
+            custom.anti_detect.micro_break_enabled = false;
+            custom.anti_detect.micro_break_interval_secs = 420;
+            custom.anti_detect.micro_break_min_ms = 1800;
+            custom.anti_detect.micro_break_max_ms = 4900;
+            custom.window.process_name = "CustomGame".into();
+            custom.window.title_keyword = "CatKitchen".into();
+            custom.window.require_foreground = false;
+            custom.window.auto_resize = true;
+            custom.window.target_client_width = 900;
+            custom.window.target_client_height = 1600;
+            custom.window.class_filter = Some("Chrome_WidgetWin_1".into());
+            custom.hotkeys.toggle_pause = "Ctrl+F8".into();
+            custom.hotkeys.safe_exit = "Alt+F9".into();
+            custom.hotkeys.quick_capture = "Shift+F10".into();
+            custom.templates.manifest_path = PathBuf::from("custom/manifest.toml");
+            custom.templates.override_dir = PathBuf::from("custom/overrides");
+            custom.templates.calibration_enabled = false;
+
+            binding::push_draft_to_ui(&state, &custom);
+            let untouched =
+                binding::read_draft_from_ui(&state, &custom, binding::SliderTouches::default())?;
+            assert_eq!(untouched, custom);
+
+            // When user explicitly touches sliders and lands back on the clamped boundary (250ms / 18%),
+            // the touched values MUST take effect instead of silently reverting to 100ms / 0.184.
+            let touched = binding::read_draft_from_ui(
+                &state,
+                &custom,
+                binding::SliderTouches {
+                    long_press_min_ms: true,
+                    click_margin_pct: true,
+                },
+            )?;
+            assert_eq!(touched.upgrade.long_press_min_ms, 250);
+            assert_eq!(touched.upgrade.long_press_max_ms, 900);
+            assert!((touched.anti_detect.click_inner_margin_ratio - 0.18).abs() < 1e-6);
+        }
+
+        // 2. Nudge returns false when already clamped at min/max bounds (no spurious dirty state)
+        {
+            let window = AppWindow::new().map_err(|e| AppError::Ui(e.to_string()))?;
+            let state = window.global::<AppState<'_>>();
+            let cfg = AppConfig::default();
+            binding::push_draft_to_ui(&state, &cfg);
+
+            state.set_draft_smooth_move_steps(SharedString::from("1"));
+            assert!(!binding::apply_nudge(&state, &cfg, "smooth_move_steps", -1));
+            assert_eq!(state.get_draft_smooth_move_steps().as_str(), "1");
+
+            assert!(binding::apply_nudge(&state, &cfg, "smooth_move_steps", 2));
+            assert_eq!(state.get_draft_smooth_move_steps().as_str(), "3");
+
+            state.set_draft_smooth_move_steps(SharedString::from("128"));
+            assert!(!binding::apply_nudge(&state, &cfg, "smooth_move_steps", 5));
+            assert_eq!(state.get_draft_smooth_move_steps().as_str(), "128");
+        }
+
+        // 3. Wired callbacks: save/reload/reset/clear_logs + no reference cycle preventing drop
+        {
+            let dir = tempfile::tempdir()?;
+            let cfg_path = dir.path().join("config.toml");
+
+            let weak_console = {
+                let window = AppWindow::new().map_err(|e| AppError::Ui(e.to_string()))?;
+                let console = Rc::new(RefCell::new(Console::new(
+                    &window,
+                    AppConfig::default(),
+                    cfg_path.clone(),
+                )?));
+                wire_callbacks(&window, &console);
+
+                let state = window.global::<AppState<'_>>();
+                state.set_draft_ad_free_pass(true);
+                state.invoke_draft_edited();
+                assert!(state.get_dirty());
+
+                state.invoke_save_config();
+                assert!(!state.get_dirty());
+                assert!(state.get_config_on_disk());
+                assert!(state.get_active_ad_free());
+                let on_disk = AppConfig::load(&cfg_path)?;
+                assert!(on_disk.privileges.ad_free_pass);
+
+                state.invoke_reset_defaults();
+                assert!(state.get_dirty());
+                assert!(!state.get_draft_ad_free_pass());
+
+                state.invoke_reload_config();
+                assert!(!state.get_dirty());
+                assert!(state.get_draft_ad_free_pass());
+
+                let rev_before = state.get_log_revision();
+                state.invoke_clear_logs();
+                assert_eq!(state.get_log_count(), 0);
+                assert_ne!(state.get_log_revision(), rev_before);
+
+                let weak = Rc::downgrade(&console);
+                drop(console);
+                assert!(weak.upgrade().is_some());
+                drop(window);
+                weak
+            };
+            // Once `window` drops, every callback drops and `Console` + `Runtime` drop cleanly.
+            assert!(weak_console.upgrade().is_none());
+        }
+
+        Ok(())
+    }
 }

@@ -171,7 +171,17 @@ pub(super) fn push_draft_to_ui(state: &AppState<'_>, cfg: &AppConfig) {
     state.set_draft_calibration_enabled(tpl.calibration_enabled);
 }
 
-pub(super) fn read_draft_from_ui(state: &AppState<'_>, base: &AppConfig) -> Result<AppConfig> {
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct SliderTouches {
+    pub(super) long_press_min_ms: bool,
+    pub(super) click_margin_pct: bool,
+}
+
+pub(super) fn read_draft_from_ui(
+    state: &AppState<'_>,
+    base: &AppConfig,
+    touches: SliderTouches,
+) -> Result<AppConfig> {
     let mut cfg = base.clone();
 
     cfg.privileges.ad_free_pass = state.get_draft_ad_free_pass();
@@ -190,7 +200,7 @@ pub(super) fn read_draft_from_ui(state: &AppState<'_>, base: &AppConfig) -> Resu
     };
     let slider_ms = u64::try_from(state.get_draft_long_press_min_ms().clamp(250, 2000))
         .unwrap_or(base.upgrade.long_press_min_ms);
-    if slider_ms != base.upgrade.long_press_min_ms.clamp(250, 2000) {
+    if touches.long_press_min_ms || slider_ms != base.upgrade.long_press_min_ms.clamp(250, 2000) {
         cfg.upgrade.long_press_min_ms = slider_ms;
         cfg.upgrade.long_press_max_ms = cfg.upgrade.long_press_max_ms.max(slider_ms);
     }
@@ -222,7 +232,7 @@ pub(super) fn read_draft_from_ui(state: &AppState<'_>, base: &AppConfig) -> Resu
     let slider_pct = state.get_draft_click_margin_pct().clamp(0, 49);
     let base_pct =
         ((base.anti_detect.click_inner_margin_ratio * 100.0).round() as i32).clamp(0, 49);
-    if slider_pct != base_pct {
+    if touches.click_margin_pct || slider_pct != base_pct {
         cfg.anti_detect.click_inner_margin_ratio = (slider_pct as f32) / 100.0;
     }
     cfg.anti_detect.smooth_move = state.get_draft_smooth_move();
@@ -260,107 +270,127 @@ pub(super) fn read_draft_from_ui(state: &AppState<'_>, base: &AppConfig) -> Resu
     Ok(cfg)
 }
 
+fn commit_nudge(current: &str, next: String, set: impl FnOnce(SharedString)) -> bool {
+    if current == next {
+        return false;
+    }
+    set(SharedString::from(next));
+    true
+}
+
 pub(super) fn apply_nudge(state: &AppState<'_>, base: &AppConfig, field: &str, delta: i32) -> bool {
     let delta = i64::from(delta);
     match field {
         "upgrade_cooldown_ms" => {
-            let val = nudge_u64(
-                state.get_draft_upgrade_cooldown_ms().as_str(),
-                base.upgrade.cooldown_ms,
-                delta,
-                100,
-                600_000,
-            );
-            state.set_draft_upgrade_cooldown_ms(SharedString::from(val.to_string()));
-            true
+            let cur = state.get_draft_upgrade_cooldown_ms();
+            let val = nudge_u64(cur.as_str(), base.upgrade.cooldown_ms, delta, 100, 600_000);
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_upgrade_cooldown_ms(s);
+            })
         }
         "scan_interval_min_ms" => {
+            let cur = state.get_draft_scan_min_ms();
             let val = nudge_u64(
-                state.get_draft_scan_min_ms().as_str(),
+                cur.as_str(),
                 base.anti_detect.scan_interval_min_ms,
                 delta,
                 80,
                 120_000,
             );
-            state.set_draft_scan_min_ms(SharedString::from(val.to_string()));
-            true
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_scan_min_ms(s);
+            })
         }
         "scan_interval_max_ms" => {
+            let cur = state.get_draft_scan_max_ms();
             let val = nudge_u64(
-                state.get_draft_scan_max_ms().as_str(),
+                cur.as_str(),
                 base.anti_detect.scan_interval_max_ms,
                 delta,
                 80,
                 120_000,
             );
-            state.set_draft_scan_max_ms(SharedString::from(val.to_string()));
-            true
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_scan_max_ms(s);
+            })
         }
         "smooth_move_steps" => {
+            let cur = state.get_draft_smooth_move_steps();
             let val = nudge_u32(
-                state.get_draft_smooth_move_steps().as_str(),
+                cur.as_str(),
                 base.anti_detect.smooth_move_steps,
                 delta,
                 1,
                 128,
             );
-            state.set_draft_smooth_move_steps(SharedString::from(val.to_string()));
-            true
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_smooth_move_steps(s);
+            })
         }
         "micro_break_interval_secs" => {
+            let cur = state.get_draft_micro_break_interval_secs();
             let val = nudge_u64(
-                state.get_draft_micro_break_interval_secs().as_str(),
+                cur.as_str(),
                 base.anti_detect.micro_break_interval_secs,
                 delta,
                 1,
                 86_400,
             );
-            state.set_draft_micro_break_interval_secs(SharedString::from(val.to_string()));
-            true
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_micro_break_interval_secs(s);
+            })
         }
         "micro_break_min_ms" => {
+            let cur = state.get_draft_micro_break_min_ms();
             let val = nudge_u64(
-                state.get_draft_micro_break_min_ms().as_str(),
+                cur.as_str(),
                 base.anti_detect.micro_break_min_ms,
                 delta,
                 1,
                 600_000,
             );
-            state.set_draft_micro_break_min_ms(SharedString::from(val.to_string()));
-            true
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_micro_break_min_ms(s);
+            })
         }
         "micro_break_max_ms" => {
+            let cur = state.get_draft_micro_break_max_ms();
             let val = nudge_u64(
-                state.get_draft_micro_break_max_ms().as_str(),
+                cur.as_str(),
                 base.anti_detect.micro_break_max_ms,
                 delta,
                 1,
                 600_000,
             );
-            state.set_draft_micro_break_max_ms(SharedString::from(val.to_string()));
-            true
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_micro_break_max_ms(s);
+            })
         }
         "target_client_width" => {
+            let cur = state.get_draft_window_target_w();
             let val = nudge_u32(
-                state.get_draft_window_target_w().as_str(),
+                cur.as_str(),
                 base.window.target_client_width,
                 delta,
                 100,
                 8192,
             );
-            state.set_draft_window_target_w(SharedString::from(val.to_string()));
-            true
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_window_target_w(s);
+            })
         }
         "target_client_height" => {
+            let cur = state.get_draft_window_target_h();
             let val = nudge_u32(
-                state.get_draft_window_target_h().as_str(),
+                cur.as_str(),
                 base.window.target_client_height,
                 delta,
                 100,
                 8192,
             );
-            state.set_draft_window_target_h(SharedString::from(val.to_string()));
-            true
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_window_target_h(s);
+            })
         }
         _ => false,
     }

@@ -19,10 +19,10 @@ export component AppWindow inherits Window {
     title: "AutoLadle · 猫咪和汤";
     default-font-family: Theme.ui-font;
     background: Theme.bg-canvas;
-    preferred-width: 1080px;
-    preferred-height: 760px;
-    min-width: 880px;
-    min-height: 560px;
+    preferred-width: 1020px;
+    preferred-height: 670px;
+    min-width: 820px;
+    min-height: 540px;
 
     HorizontalLayout {
         // Left compact navigation rail
@@ -136,8 +136,6 @@ export component AppWindow inherits Window {
                         label: "功能与特权";
                         icon-commands: "M 12 2 L 15 9 L 22 9.5 L 16.5 14.2 L 18.2 21 L 12 17.3 L 5.8 21 L 7.5 14.2 L 2 9.5 L 9 9 Z";
                         active: AppState.active-page == 1;
-                        show-badge-dot: AppState.dirty;
-                        badge-warn: true;
                         clicked => {
                             AppState.page-selected(1);
                             workspace-scroll.content-y = 0px;
@@ -148,8 +146,6 @@ export component AppWindow inherits Window {
                         label: "防检测与窗口";
                         icon-commands: "M 12 3 L 20 6.5 L 20 12.5 C 20 17 16.5 20 12 21.5 C 7.5 20 4 17 4 12.5 L 4 6.5 Z";
                         active: AppState.active-page == 2;
-                        show-badge-dot: AppState.dirty;
-                        badge-warn: true;
                         clicked => {
                             AppState.page-selected(2);
                             workspace-scroll.content-y = 0px;
@@ -238,14 +234,15 @@ export component AppWindow inherits Window {
 
             workspace-scroll := ScrollView {
                 vertical-stretch: 1;
+                content-width: workspace-scroll.visible-width;
                 content-height: page-container.preferred-height;
 
                 page-container := VerticalLayout {
                     width: workspace-scroll.visible-width;
-                    padding-left: 26px;
-                    padding-right: 26px;
-                    padding-top: 22px;
-                    padding-bottom: 24px;
+                    padding-left: 24px;
+                    padding-right: 24px;
+                    padding-top: 20px;
+                    padding-bottom: 22px;
 
                     if AppState.active-page == 0: DashboardPage {
                         log-revision: AppState.log-revision;
@@ -315,6 +312,7 @@ export component AppWindow inherits Window {
 
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            min-width: 0px;
                             alignment: center;
                             spacing: 2px;
 

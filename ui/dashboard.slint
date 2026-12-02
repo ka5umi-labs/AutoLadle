@@ -9,11 +9,164 @@ import {
     SurfaceCard,
 } from "components.slint";
 
+component EngineControlCard inherits SurfaceCard {
+    title: "引擎控制";
+    badge-text: AppState.disconnected ? "已断开"
+        : AppState.exiting ? "正在退出"
+        : AppState.running ? "运行中"
+        : "已暂停";
+    badge-tone: AppState.disconnected ? "danger"
+        : AppState.exiting ? "warn"
+        : AppState.running ? "accent"
+        : "muted";
+    badge-dot: true;
+    badge-dot-filled: AppState.running || AppState.disconnected || AppState.exiting;
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        ActionButton {
+            label: AppState.running ? "暂停挂机" : "启动挂机";
+            shortcut: AppState.active-hotkey-toggle;
+            variant: AppState.running ? "secondary" : "primary";
+            enabled: !AppState.disconnected && !AppState.exiting;
+            clicked => { AppState.toggle-running(); }
+        }
+
+        ActionButton {
+            label: "安全退出";
+            shortcut: AppState.active-hotkey-exit;
+            variant: "danger";
+            enabled: !AppState.exiting;
+            clicked => { AppState.safe-exit(); }
+        }
+    }
+
+    // Active policy chips
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+
+        StatusPill {
+            text: AppState.active-ad-free ? "免广告已启用" : "免广告未启用";
+            tone: AppState.active-ad-free ? "accent" : "warn";
+        }
+
+        StatusPill {
+            text: AppState.active-upgrade-tag;
+            tone: "muted";
+        }
+
+        StatusPill {
+            text: AppState.active-travel-enabled ? "旅行社：开启" : "旅行社：关闭";
+            tone: "muted";
+        }
+    }
+
+    if AppState.dirty: Rectangle {
+        border-radius: 8px;
+        background: Theme.warn-soft;
+        border-width: 1px;
+        border-color: Theme.warn-border;
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 7px;
+            padding-bottom: 7px;
+            Text {
+                text: "存在未保存草稿；引擎当前仍按上次生效配置运行。";
+                font-size: 12px;
+                color: Theme.warn;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component LockedWindowCard inherits SurfaceCard {
+    title: "锁定窗口";
+    badge-text: AppState.window-locked ? "已绑定" : "未锁定";
+    badge-tone: AppState.window-locked ? "accent" : "warn";
+    badge-dot: true;
+    badge-dot-filled: AppState.window-locked;
+
+    Rectangle {
+        border-radius: Theme.radius-tile;
+        background: Theme.bg-surface;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+
+        VerticalLayout {
+            padding: 11px;
+            spacing: 4px;
+
+            Text {
+                text: AppState.window-line-1;
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.text-primary;
+                wrap: word-wrap;
+            }
+
+            if AppState.window-line-2 != "": Text {
+                text: AppState.window-line-2;
+                font-family: Theme.mono-font;
+                font-size: 11.5px;
+                color: Theme.text-secondary;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        ActionButton {
+            label: "刷新窗口";
+            variant: "secondary";
+            clicked => { AppState.refresh-window(); }
+        }
+
+        ActionButton {
+            label: "截取无损画面";
+            shortcut: AppState.active-hotkey-capture;
+            variant: "secondary";
+            clicked => { AppState.capture-frame(); }
+        }
+    }
+
+    Text {
+        text: "全局快捷键：" + AppState.active-hotkey-toggle + " 启停  ·  "
+            + AppState.active-hotkey-exit + " 安全退出  ·  "
+            + AppState.active-hotkey-capture + " 截图";
+        font-size: 11.5px;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}
+
 export component DashboardPage inherits VerticalLayout {
     in property <int> log-revision: AppState.log-revision;
+    property <length> log-content-height: log-content.preferred-height;
+    property <bool> wide-layout: root.width >= 680px;
+
+    function scroll-logs-to-bottom() {
+        log-scroll.content-y = min(0px, log-scroll.visible-height - log-scroll.content-height);
+    }
+
+    init => {
+        scroll-logs-to-bottom();
+    }
 
     changed log-revision => {
-        log-scroll.content-y = min(0px, log-scroll.visible-height - log-scroll.content-height);
+        scroll-logs-to-bottom();
+    }
+
+    changed log-content-height => {
+        scroll-logs-to-bottom();
     }
 
     spacing: 16px;
@@ -24,152 +177,26 @@ export component DashboardPage inherits VerticalLayout {
         subtitle: "管理自动化启停、查看当前绑定窗口，并追踪实时视觉决策日志。";
     }
 
-    // Top 2-column control & window status row
-    HorizontalLayout {
+    // Top control & window status cards (2-column when wide, stacked when compact)
+    if root.wide-layout: HorizontalLayout {
         spacing: 16px;
 
-        // Left: Engine control card
-        SurfaceCard {
+        EngineControlCard {
             horizontal-stretch: 1;
-            title: "引擎控制";
-            badge-text: AppState.disconnected ? "已断开"
-                : AppState.exiting ? "正在退出"
-                : AppState.running ? "运行中"
-                : "已暂停";
-            badge-tone: AppState.disconnected ? "danger"
-                : AppState.exiting ? "warn"
-                : AppState.running ? "accent"
-                : "muted";
-            badge-dot: true;
-            badge-dot-filled: AppState.running || AppState.disconnected || AppState.exiting;
-
-            HorizontalLayout {
-                spacing: 10px;
-                alignment: start;
-
-                ActionButton {
-                    label: AppState.running ? "暂停挂机" : "启动挂机";
-                    shortcut: AppState.active-hotkey-toggle;
-                    variant: AppState.running ? "secondary" : "primary";
-                    enabled: !AppState.disconnected && !AppState.exiting;
-                    clicked => { AppState.toggle-running(); }
-                }
-
-                ActionButton {
-                    label: "安全退出";
-                    shortcut: AppState.active-hotkey-exit;
-                    variant: "danger";
-                    enabled: !AppState.exiting;
-                    clicked => { AppState.safe-exit(); }
-                }
-            }
-
-            // Active policy chips
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-
-                StatusPill {
-                    text: AppState.active-ad-free ? "免广告已启用" : "免广告未启用";
-                    tone: AppState.active-ad-free ? "accent" : "warn";
-                }
-
-                StatusPill {
-                    text: AppState.active-upgrade-tag;
-                    tone: "muted";
-                }
-
-                StatusPill {
-                    text: AppState.active-travel-enabled ? "旅行社：开启" : "旅行社：关闭";
-                    tone: "muted";
-                }
-            }
-
-            if AppState.dirty: Rectangle {
-                border-radius: 8px;
-                background: Theme.warn-soft;
-                border-width: 1px;
-                border-color: Theme.warn-border;
-
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    padding-top: 7px;
-                    padding-bottom: 7px;
-                    Text {
-                        text: "存在未保存草稿；引擎当前仍按上次生效配置运行。";
-                        font-size: 12px;
-                        color: Theme.warn;
-                        wrap: word-wrap;
-                    }
-                }
-            }
+            preferred-width: 0px;
         }
 
-        // Right: Locked window card
-        SurfaceCard {
+        LockedWindowCard {
             horizontal-stretch: 1;
-            title: "锁定窗口";
-            badge-text: AppState.window-locked ? "已绑定" : "未锁定";
-            badge-tone: AppState.window-locked ? "accent" : "warn";
-            badge-dot: true;
-            badge-dot-filled: AppState.window-locked;
-
-            Rectangle {
-                border-radius: Theme.radius-tile;
-                background: Theme.bg-surface;
-                border-width: 1px;
-                border-color: Theme.border-subtle;
-
-                VerticalLayout {
-                    padding: 11px;
-                    spacing: 4px;
-
-                    Text {
-                        text: AppState.window-line-1;
-                        font-size: 13px;
-                        font-weight: 600;
-                        color: Theme.text-primary;
-                        wrap: word-wrap;
-                    }
-
-                    if AppState.window-line-2 != "": Text {
-                        text: AppState.window-line-2;
-                        font-family: Theme.mono-font;
-                        font-size: 11.5px;
-                        color: Theme.text-secondary;
-                        wrap: word-wrap;
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 10px;
-                alignment: start;
-
-                ActionButton {
-                    label: "刷新窗口";
-                    variant: "secondary";
-                    clicked => { AppState.refresh-window(); }
-                }
-
-                ActionButton {
-                    label: "截取无损画面";
-                    shortcut: AppState.active-hotkey-capture;
-                    variant: "secondary";
-                    clicked => { AppState.capture-frame(); }
-                }
-            }
-
-            Text {
-                text: "全局快捷键：" + AppState.active-hotkey-toggle + " 启停  ·  "
-                    + AppState.active-hotkey-exit + " 安全退出  ·  "
-                    + AppState.active-hotkey-capture + " 截图";
-                font-size: 11.5px;
-                color: Theme.text-muted;
-                wrap: word-wrap;
-            }
+            preferred-width: 0px;
         }
+    }
+
+    if !root.wide-layout: VerticalLayout {
+        spacing: 14px;
+
+        EngineControlCard { }
+        LockedWindowCard { }
     }
 
     // Run metrics 3-column summary
@@ -181,6 +208,7 @@ export component DashboardPage inherits VerticalLayout {
 
             MetricTile {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "视觉扫描次数";
                 value: AppState.scans-text;
                 sublabel: "单帧匹配与状态判定";
@@ -188,6 +216,7 @@ export component DashboardPage inherits VerticalLayout {
 
             MetricTile {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "执行输入动作";
                 value: AppState.actions-text;
                 sublabel: "窗口内拟人点击 / 长按";
@@ -195,6 +224,7 @@ export component DashboardPage inherits VerticalLayout {
 
             MetricTile {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "模板就绪状态";
                 value: AppState.templates-ready + " / " + AppState.templates-total;
                 sublabel: AppState.templates-missing == 0
@@ -230,7 +260,7 @@ export component DashboardPage inherits VerticalLayout {
         }
 
         Rectangle {
-            height: 230px;
+            height: 220px;
             border-radius: Theme.radius-tile;
             background: Theme.bg-terminal;
             border-width: 1px;
@@ -249,6 +279,7 @@ export component DashboardPage inherits VerticalLayout {
                 visible: AppState.log-count > 0;
                 width: parent.width;
                 height: parent.height;
+                content-width: log-scroll.visible-width;
                 content-height: log-content.preferred-height;
 
                 log-content := VerticalLayout {
@@ -258,7 +289,6 @@ export component DashboardPage inherits VerticalLayout {
 
                     for entry in AppState.logs: HorizontalLayout {
                         spacing: 8px;
-                        alignment: start;
 
                         Text {
                             width: 48px;
@@ -269,26 +299,30 @@ export component DashboardPage inherits VerticalLayout {
                             vertical-alignment: top;
                         }
 
-                        Rectangle {
-                            width: 36px;
-                            height: 18px;
-                            border-radius: 5px;
-                            background: entry.warning ? Theme.warn-soft : Theme.accent-soft;
-                            border-width: 1px;
-                            border-color: entry.warning ? Theme.warn-border : Theme.accent-border;
+                        VerticalLayout {
+                            alignment: start;
+                            Rectangle {
+                                width: 36px;
+                                height: 18px;
+                                border-radius: 5px;
+                                background: entry.warning ? Theme.warn-soft : Theme.accent-soft;
+                                border-width: 1px;
+                                border-color: entry.warning ? Theme.warn-border : Theme.accent-border;
 
-                            Text {
-                                text: entry.warning ? "警告" : "信息";
-                                font-size: 10.5px;
-                                font-weight: 700;
-                                color: entry.warning ? Theme.warn : Theme.accent;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                                Text {
+                                    text: entry.warning ? "警告" : "信息";
+                                    font-size: 10.5px;
+                                    font-weight: 700;
+                                    color: entry.warning ? Theme.warn : Theme.accent;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
 
                         Text {
                             horizontal-stretch: 1;
+                            min-width: 0px;
                             text: entry.text;
                             font-size: 12.5px;
                             color: entry.warning ? Theme.warn : Theme.text-primary;

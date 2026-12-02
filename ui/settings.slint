@@ -27,6 +27,7 @@ export component SettingsPage inherits VerticalLayout {
 
             NumberStepper {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "最短扫描间隔";
                 unit: "ms";
                 value <=> AppState.draft-scan-min-ms;
@@ -37,6 +38,7 @@ export component SettingsPage inherits VerticalLayout {
 
             NumberStepper {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "最长扫描间隔";
                 unit: "ms";
                 value <=> AppState.draft-scan-max-ms;
@@ -54,7 +56,7 @@ export component SettingsPage inherits VerticalLayout {
             min: 0;
             max: 49;
             value <=> AppState.draft-click-margin-pct;
-            edited(_) => { AppState.draft-edited(); }
+            edited(_) => { AppState.slider-edited("click_margin_pct"); }
         }
 
         // Smooth move
@@ -71,24 +73,33 @@ export component SettingsPage inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 14px;
 
-                    ToggleRow {
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        recessed: false;
-                        label: "平滑移动光标";
-                        description: "按分段插值将鼠标移至目标落点，避免瞬移";
-                        checked <=> AppState.draft-smooth-move;
-                        toggled(_) => { AppState.draft-edited(); }
+                        preferred-width: 0px;
+                        alignment: center;
+
+                        ToggleRow {
+                            recessed: false;
+                            label: "平滑移动光标";
+                            description: "按分段插值将鼠标移至目标落点，避免瞬移";
+                            checked <=> AppState.draft-smooth-move;
+                            toggled(_) => { AppState.draft-edited(); }
+                        }
                     }
 
-                    NumberStepper {
-                        width: 180px;
-                        label: "移动步数";
-                        unit: "步";
-                        value <=> AppState.draft-smooth-move-steps;
-                        enabled: AppState.draft-smooth-move;
-                        edited(_) => { AppState.draft-edited(); }
-                        decrement => { AppState.nudge-number("smooth_move_steps", -1); }
-                        increment => { AppState.nudge-number("smooth_move_steps", 1); }
+                    VerticalLayout {
+                        width: 176px;
+                        alignment: center;
+
+                        NumberStepper {
+                            label: "移动步数";
+                            unit: "步";
+                            value <=> AppState.draft-smooth-move-steps;
+                            enabled: AppState.draft-smooth-move;
+                            edited(_) => { AppState.draft-edited(); }
+                            decrement => { AppState.nudge-number("smooth_move_steps", -1); }
+                            increment => { AppState.nudge-number("smooth_move_steps", 1); }
+                        }
                     }
                 }
             }
@@ -118,6 +129,7 @@ export component SettingsPage inherits VerticalLayout {
 
                     NumberStepper {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "休息间隔";
                         unit: "秒";
                         value <=> AppState.draft-micro-break-interval-secs;
@@ -129,6 +141,7 @@ export component SettingsPage inherits VerticalLayout {
 
                     NumberStepper {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "最短休息";
                         unit: "ms";
                         value <=> AppState.draft-micro-break-min-ms;
@@ -140,6 +153,7 @@ export component SettingsPage inherits VerticalLayout {
 
                     NumberStepper {
                         horizontal-stretch: 1;
+                        preferred-width: 0px;
                         label: "最长休息";
                         unit: "ms";
                         value <=> AppState.draft-micro-break-max-ms;
@@ -162,6 +176,7 @@ export component SettingsPage inherits VerticalLayout {
 
             LabeledInput {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "进程名称";
                 placeholder: "例如 WeChatAppEx";
                 monospace: true;
@@ -171,6 +186,7 @@ export component SettingsPage inherits VerticalLayout {
 
             LabeledInput {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "标题关键词";
                 placeholder: "例如 猫咪和汤";
                 value <=> AppState.draft-window-title;
@@ -191,6 +207,7 @@ export component SettingsPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "仅在游戏窗口位于前台时执行";
                 description: "切换至其他窗口时自动暂停输入，防止误触";
                 checked <=> AppState.draft-window-require-fg;
@@ -199,6 +216,7 @@ export component SettingsPage inherits VerticalLayout {
 
             ToggleRow {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "自动调整客户区尺寸";
                 description: "若客户区尺寸不一致，自动调整至下方目标分辨率";
                 checked <=> AppState.draft-window-auto-resize;
@@ -211,6 +229,7 @@ export component SettingsPage inherits VerticalLayout {
 
             NumberStepper {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "目标宽度";
                 unit: "px";
                 value <=> AppState.draft-window-target-w;
@@ -222,6 +241,7 @@ export component SettingsPage inherits VerticalLayout {
 
             NumberStepper {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "目标高度";
                 unit: "px";
                 value <=> AppState.draft-window-target-h;
@@ -249,6 +269,7 @@ export component SettingsPage inherits VerticalLayout {
 
             LabeledInput {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "启动 / 暂停";
                 placeholder: "F8";
                 monospace: true;
@@ -258,6 +279,7 @@ export component SettingsPage inherits VerticalLayout {
 
             LabeledInput {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "安全退出";
                 placeholder: "F9";
                 monospace: true;
@@ -267,6 +289,7 @@ export component SettingsPage inherits VerticalLayout {
 
             LabeledInput {
                 horizontal-stretch: 1;
+                preferred-width: 0px;
                 label: "快速截图";
                 placeholder: "F10";
                 monospace: true;
