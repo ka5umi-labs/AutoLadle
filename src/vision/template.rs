@@ -41,6 +41,8 @@ const REQUIRED: &[&str] = &[
     "camera_mission",
     "recipe_book",
     "camera_shutter",
+    "coin_box_marker",
+    "coin_box_title",
     "camera_preview",
     "task_claim",
     "achievement_tab",
@@ -116,6 +118,8 @@ struct Definition {
     click_offset_y: i32,
     #[serde(default)]
     click_bottom_box: Option<BodyBox>,
+    #[serde(default)]
+    click_roi: Option<Roi>,
     roi: Roi,
     threshold: f64,
     #[serde(default)]
@@ -339,6 +343,7 @@ impl TemplateCache {
                 || spec
                     .red_dot
                     .is_some_and(|dot| dot.radius == 0 || dot.radius > 64)
+                || spec.click_roi.is_some_and(|r| !r.valid(bw, bh))
                 || !spec.roi.valid(bw, bh)
                 || !(0.0..=1.).contains(&spec.gradient_weight)
                 || !(0.0..=1.).contains(&spec.min_saturation)
@@ -556,7 +561,8 @@ impl TemplateCache {
     pub fn detect(&self, id: &str, frame: &FrameBuffer) -> Option<Rect> {
         self.detect_scored(id, frame).map(|(r, _score)| r)
     }
-    /// Highest accepted full-resolution ZNCC, after per-ID geometry and color gates.
+    /// Prefer the highest accepted full-resolution ZNCC. A butterfly identified
+    /// by its binary wing-and-pulse rule has an acceptance score of 1.0.
     pub fn detect_scored(&self, id: &str, frame: &FrameBuffer) -> Option<(Rect, f64)> {
         if self.size != Some((frame.width, frame.height)) || !frame.valid() {
             return None;
@@ -566,6 +572,17 @@ impl TemplateCache {
         }
         let e = self.entries.get(id)?;
         let region = e.region?;
+        self.static_match(e, frame, region).or_else(|| {
+            if id != "butterfly_entity" || e.variants.is_empty() {
+                return None;
+            }
+            super::butterfly::locate(frame)
+                .filter(|r| super::butterfly::in_region(*r, region))
+                .map(|core| (core, 1.0))
+        })
+    }
+
+    fn static_match(&self, e: &Entry, frame: &FrameBuffer, region: Rect) -> Option<(Rect, f64)> {
         let color = e.spec.min_saturation > 0. || e.spec.color_filter.is_some();
         if e.miss.borrow().unchanged(frame, region, color) {
             return None;
@@ -626,13 +643,24 @@ impl TemplateCache {
             return None;
         }
         let same_size = |p: &&Scaled| p.dimensions == (detected.width, detected.height);
-        let scale = e
+        let variant = e
             .locked
             .get()
             .and_then(|i| e.variants.get(i))
             .filter(same_size)
-            .or_else(|| e.variants.iter().find(same_size))?
-            .scale;
+            .or_else(|| e.variants.iter().find(same_size));
+        let Some(variant) = variant else {
+            // The pulse locator already returns a final click core, independent of template size.
+            return (id == "butterfly_entity"
+                && !e.variants.is_empty()
+                && super::butterfly::is_click_core(detected, w, h)
+                && super::butterfly::in_region(detected, e.region?))
+            .then_some(detected);
+        };
+        let scale = variant.scale;
+        if let Some(target) = e.spec.click_roi {
+            return target.project(self.base.0, self.base.1, w, h);
+        }
         if id == "collect_dishes" {
             return super::roi::first_dish_slot(w, h);
         }

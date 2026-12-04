@@ -823,6 +823,8 @@ impl Worker {
             "cat_gift_done_marker",
             "invite_popup_marker",
             "wechat_auth_popup_marker",
+            "coin_box_marker",
+            "coin_box_title",
         ]
         .into_iter()
         .chain(super::state_machine::TRAVEL_PAGES)
@@ -913,7 +915,13 @@ impl Worker {
                             }
                             Ok(false) => {
                                 failures = 0;
-                                self.schedule.next_delay(&self.config.anti_detect, now)
+                                let base_delay =
+                                    self.schedule.next_delay(&self.config.anti_detect, now);
+                                self.schedule.align_wake(
+                                    base_delay,
+                                    self.engine.next_wake_at(),
+                                    Instant::now(),
+                                )
                             }
                             Err(AppError::Input(detail)) => {
                                 failures = 0;

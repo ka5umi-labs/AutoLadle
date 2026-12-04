@@ -1,5 +1,6 @@
 //! One observation, at most one bounded action. Timers are compared on ticks; no sleeps.
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
@@ -210,6 +211,30 @@ struct PendingFollowUp {
     scene_taps: u8,
 }
 
+impl PendingFollowUp {
+    fn deadline(self) -> Instant {
+        let ttl = match self.entry {
+            OFFLINE_ENTRY => OFFLINE_ENTRY_WAIT,
+            JAR_ENTRY => JAR_ENTRY_WAIT,
+            "cat_gift_entry" | "cat_play_entry" => Duration::from_secs(4),
+            _ => FOLLOW_TTL,
+        };
+        let end = self.started + ttl;
+        if self.scene_taps >= MAX_SCENE_TAPS {
+            end.min(self.last + CAMERA_PAN_SETTLE)
+        } else {
+            end
+        }
+    }
+    fn next_observation(self) -> Instant {
+        if scene_entity(self.entry).is_some() {
+            self.deadline().min(self.last + CAMERA_PAN_SETTLE)
+        } else {
+            self.deadline()
+        }
+    }
+}
+
 /// Evidence of one uninterrupted modal episode, including recovery lockout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Panel {
@@ -223,9 +248,8 @@ struct Panel {
     warned_backdrop: bool,
 }
 impl Panel {
-    fn settled(&self, now: Instant, delay: Duration) -> bool {
-        self.last
-            .is_none_or(|last| now.saturating_duration_since(last) >= delay)
+    fn settled<D: ?Sized>(&self, v: &View<'_, D>, delay: Duration) -> bool {
+        self.last.is_none_or(|last| !v.wait_until(last + delay))
     }
     fn exhausted(&self, now: Instant) -> bool {
         self.actions >= 24 || now.saturating_duration_since(self.started) >= PANEL_TTL
@@ -250,6 +274,7 @@ struct View<'a, D: ?Sized> {
     detector: &'a mut D,
     now: Instant,
     chrome_known: bool,
+    wake_at: Cell<Option<Instant>>,
     // Observations survive input rejection, unlike counters for submitted actions.
     previous_notice: Option<EpisodeNotice>,
     current_notice: Option<EpisodeNotice>,
@@ -258,6 +283,16 @@ struct View<'a, D: ?Sized> {
     // A missed follow-up is an observation, independent of the next input result.
     sidebar_failure: Option<(&'static str, Instant)>,
     cooldown_on_success: Option<&'static str>,
+}
+impl<D: ?Sized> View<'_, D> {
+    fn wait_until(&self, at: Instant) -> bool {
+        if at <= self.now {
+            return false;
+        }
+        self.wake_at
+            .set(Some(self.wake_at.get().map_or(at, |old| old.min(at))));
+        true
+    }
 }
 impl<D: VisionDetector + ?Sized> View<'_, D> {
     fn title(&mut self, title: Title) -> Result<Option<String>> {
@@ -325,6 +360,25 @@ impl<D: VisionDetector + ?Sized> View<'_, D> {
     }
 }
 
+fn gold_core(frame: &FrameBuffer, r: Rect) -> bool {
+    if r.to_client(0, frame.width, frame.height).is_none() {
+        return false;
+    }
+    let mut gold = 0;
+    for y in r.y..r.y + r.height {
+        for x in r.x..r.x + r.width {
+            let i = (y as usize * frame.width as usize + x as usize) * 4;
+            let Some(rgb) = frame.rgba.get(i..i + 3) else {
+                return false;
+            };
+            if rgb[0] > 180 && rgb[1] > 120 && rgb[0].saturating_sub(rgb[2]) > 70 {
+                gold += 1;
+            }
+        }
+    }
+    gold > r.width * r.height / 2
+}
+
 /// Independent second signal for dismissal: a positive modal marker is not enough.
 /// All indexing is relative to the already cropped game canvas, never the client DC.
 fn shaded_backdrop(frame: &FrameBuffer, bounds: Rect, x: u32, y: u32) -> bool {
@@ -373,6 +427,8 @@ pub struct PlannedAction {
     pending: Option<PendingFollowUp>,
     cooldown: Option<&'static str>,
     observed_at: Instant,
+    retry_delay: Option<Duration>,
+    other_hud_wake: Option<Instant>,
 }
 
 impl PlannedAction {
@@ -432,12 +488,19 @@ impl PlannedAction {
                 engine.history.insert(id, at);
             }
         }
+        engine.next_wake_at = self
+            .retry_delay
+            .and_then(|delay| at.checked_add(delay))
+            .into_iter()
+            .chain(self.other_hud_wake)
+            .min();
         self.action
     }
 }
 
 #[derive(Debug, Default)]
 pub struct AutomationEngine {
+    next_wake_at: Option<Instant>,
     outstanding: Option<u64>,
     pending: Option<PendingFollowUp>,
     panel: Option<Panel>,
@@ -454,8 +517,14 @@ impl AutomationEngine {
         Self::default()
     }
 
+    /// Earliest actionable deadline observed on the current frame.
+    pub fn next_wake_at(&self) -> Option<Instant> {
+        self.next_wake_at
+    }
+
     /// Call on pause, window replacement or configuration reload. Keep HUD cooldowns.
     pub fn reset_context(&mut self) {
+        self.next_wake_at = None;
         self.outstanding = None;
         self.pending = None;
         self.panel = None;
@@ -516,7 +585,9 @@ impl AutomationEngine {
         if self.outstanding.is_some() {
             return Err(AppError::Input("前一动作尚未完成，不能重复规划".into()));
         }
+        self.next_wake_at = None;
         let mut v = View {
+            wake_at: Cell::new(None),
             c: config,
             frame,
             detector,
@@ -559,6 +630,7 @@ impl AutomationEngine {
             self.task_claimed = false;
         }
         let Some(action) = action else {
+            self.next_wake_at = v.wake_at.get();
             return Ok(None);
         };
         // A fresh serial prevents a stale or foreign token from committing after reset.
@@ -567,6 +639,32 @@ impl AutomationEngine {
         self.outstanding = Some(serial);
         Ok(Some(PlannedAction {
             serial,
+            other_hud_wake: if self.panel.is_none() && self.pending.is_none() {
+                v.wake_at.get()
+            } else {
+                None
+            },
+            retry_delay: if let Some(p) = self.panel {
+                Some(if p.closes > 0 {
+                    CLOSE_INTERVAL
+                } else {
+                    match p.id {
+                        "camera_shutter" => Duration::from_secs(3),
+                        "cat_gift_claim_marker" | "cat_feed_marker" | "mail_marker" => CLAIM_SETTLE,
+                        "recipe_marker" if config.upgrade.mode == UpgradeMode::LongPress => {
+                            cooldown(config, "upgrade").max(PANEL_SETTLE)
+                        }
+                        _ if action.id == "claim_reward" => CLAIM_SETTLE,
+                        _ => PANEL_SETTLE,
+                    }
+                })
+            } else if let Some(p) = self.pending {
+                Some(p.next_observation().saturating_duration_since(now))
+            } else {
+                v.cooldown_on_success
+                    .map(|id| cooldown(config, id))
+                    .filter(|d| *d <= Duration::from_secs(3))
+            },
             action,
             panel: std::mem::replace(&mut self.panel, previous_panel),
             pending: std::mem::replace(&mut self.pending, retry_pending),
@@ -668,9 +766,9 @@ impl AutomationEngine {
         // a claim. Repeated dismissals still have their normal close cooldown.
         // A newly revoked reward permission also bypasses the previous claim's delay.
         let immediate_close = p.closes == 0
-            && (matches!(panel, "mail_marker" | "recipe_marker")
+            && (matches!(panel, "mail_marker" | "recipe_marker" | "coin_box_title")
                 || REWARDS.iter().any(|&(marker, _)| marker == panel));
-        if p.closes >= 3 || (!immediate_close && !p.settled(v.now, CLOSE_INTERVAL)) {
+        if p.closes >= 3 || (!immediate_close && !p.settled(v, CLOSE_INTERVAL)) {
             return None;
         }
         let action = if let Some((id, hit)) = close {
@@ -714,7 +812,7 @@ impl AutomationEngine {
             return None;
         }
         let p = self.open_panel(panel, v.now);
-        if !p.settled(v.now, PANEL_SETTLE) || p.closes > 0 || p.exhausted(v.now) {
+        if p.closes > 0 || p.exhausted(v.now) || !p.settled(v, PANEL_SETTLE) {
             return None;
         }
         let a = Self::action(v, id, hit.rect, ActionKind::Click)?;
@@ -728,17 +826,7 @@ impl AutomationEngine {
         v: &mut View<'_, D>,
     ) -> Result<Option<Action>> {
         if let Some(p) = self.pending {
-            let ttl = match p.entry {
-                OFFLINE_ENTRY => OFFLINE_ENTRY_WAIT,
-                JAR_ENTRY => JAR_ENTRY_WAIT,
-                "cat_gift_entry" | "cat_play_entry" => Duration::from_secs(4),
-                _ => FOLLOW_TTL,
-            };
-            let deadline = if p.scene_taps >= MAX_SCENE_TAPS {
-                (p.started + ttl).min(p.last + CAMERA_PAN_SETTLE)
-            } else {
-                p.started + ttl
-            };
+            let deadline = p.deadline();
             if !enabled(v.c, p.entry) || (ad_entry(p.entry) && !v.c.privileges.ad_free_pass) {
                 self.pending = None;
             } else if v.now >= deadline {
@@ -747,6 +835,55 @@ impl AutomationEngine {
                     v.sidebar_failure = Some((p.entry, deadline + SIDEBAR_BACKOFF));
                 }
             }
+        }
+        let coin_marker = v.hit("coin_box_marker")?;
+        let corner = v.region(3, 4, 4, 2);
+        let shaded = shaded_backdrop(
+            v.frame,
+            corner,
+            corner.x + corner.width / 2,
+            corner.y + corner.height / 2,
+        );
+        let all_shaded = coin_marker.is_none()
+            && shaded
+            && [(92, 4), (3, 91), (90, 91)].into_iter().all(|(x, y)| {
+                let r = v.region(x, y, 4, 2);
+                shaded_backdrop(v.frame, r, r.x + r.width / 2, r.y + r.height / 2)
+            });
+        let title_hit = coin_marker.is_none() && v.visible("coin_box_title")?;
+        let title_read = !title_hit
+            && all_shaded
+            && v.title(Title::CoinBox)?
+                .is_some_and(|s| ocr::coin_box_title(&s));
+        let core = v.region(49, 57, 2, 1);
+        let gold = all_shaded && gold_core(v.frame, core);
+        let instruction = (gold || title_read)
+            && v.title(Title::CoinInstruction)?
+                .is_some_and(|s| ocr::coin_instruction(&s));
+        let coin = coin_marker.or_else(|| {
+            (gold && instruction).then_some(Detection {
+                rect: core,
+                requires_ad_free: false,
+            })
+        });
+        if let Some(hit) = coin {
+            self.pending = None;
+            // The modal owns the frame even when random events are disabled. Leave it for manual input.
+            return Ok(if shaded && v.c.features.auto_random_events {
+                self.panel_click(v, "coin_box_marker", "coin_box_marker", hit)
+            } else {
+                None
+            });
+        }
+        if title_hit || (title_read && !instruction) {
+            self.pending = None;
+            return Ok(
+                if v.c.features.auto_random_events || v.c.features.auto_popup_recovery {
+                    self.dismiss(v, "coin_box_title", None)
+                } else {
+                    None
+                },
+            );
         }
         for marker in TRAVEL_PAGES {
             if let Some(hit) = v.hit(marker)? {
@@ -768,7 +905,7 @@ impl AutomationEngine {
                 }
                 v.current_notice = Some(EpisodeNotice::Play);
                 let p = self.open_panel(marker, v.now);
-                if p.actions >= 3 || p.exhausted(v.now) || !p.settled(v.now, PANEL_SETTLE) {
+                if p.actions >= 3 || p.exhausted(v.now) || !p.settled(v, PANEL_SETTLE) {
                     return Ok(None);
                 }
                 if marker == "cat_play_marker" {
@@ -817,18 +954,15 @@ impl AutomationEngine {
         // The toast can disappear before the gift card. A bare animation card
         // never authorizes HUD actions, even after the entry timeout.
         let done = self.panel.filter(|p| p.id == "cat_gift_done_marker");
-        if done.is_some_and(|p| {
-            v.now.saturating_duration_since(p.started) < Duration::from_millis(1800)
-        }) {
+        if done.is_some_and(|p| v.wait_until(p.started + Duration::from_millis(1800))) {
             return Ok(None);
         }
         if crate::vision::gift_card_visible(v.frame) {
             return Ok(done.and_then(|p| self.dismiss(v, p.id, None)));
         }
-        if self
-            .pending
-            .is_some_and(|p| matches!(p.entry, "cat_gift_entry" | "cat_play_entry"))
-        {
+        if self.pending.is_some_and(|p| {
+            matches!(p.entry, "cat_gift_entry" | "cat_play_entry") && v.wait_until(p.deadline())
+        }) {
             return Ok(None);
         }
         if v.visible("ad_marker")? {
@@ -910,7 +1044,7 @@ impl AutomationEngine {
             if let Some((id, hit)) = button
                 && enabled(v.c, "jar_fairy")
                 && self.gate(v.c, "jar_fairy", true)
-                && self.ready(v, "jar_fairy")
+                && self.ready(v, "jar_fairy", true)?
             {
                 v.cooldown_on_success = Some("jar_fairy");
                 return Ok(Self::action(v, id, hit.rect, ActionKind::Click));
@@ -991,7 +1125,7 @@ impl AutomationEngine {
             if enabled(v.c, "camera_mission")
                 && p.actions < 2
                 && v.now.saturating_duration_since(p.started) < FOLLOW_TTL
-                && p.settled(v.now, Duration::from_secs(3))
+                && p.settled(v, Duration::from_secs(3))
             {
                 self.pending.get_or_insert(PendingFollowUp {
                     entry: "camera_mission",
@@ -1056,7 +1190,7 @@ impl AutomationEngine {
         // A successful tab switch can briefly hide both page titles. Preserve this
         // visit's claims and don't click through the transition to an underlying HUD.
         if self.panel.is_some_and(|p| {
-            p.id == "task_marker" && p.switched && p.closes == 0 && !p.settled(v.now, PANEL_SETTLE)
+            p.id == "task_marker" && p.switched && p.closes == 0 && !p.settled(v, PANEL_SETTLE)
         }) {
             v.task_page_visible = true;
             return Ok(None);
@@ -1106,10 +1240,10 @@ impl AutomationEngine {
                 }
             }
             let Some(entity) = scene_entity(p.entry) else {
+                v.wait_until(p.deadline());
                 return Ok(None);
             };
-            let elapsed = v.now.saturating_duration_since(p.last);
-            if elapsed < CAMERA_PAN_SETTLE
+            if v.wait_until(p.next_observation())
                 || !(v.visible(p.entry)? || v.visible("collect_dishes")? || v.visible("upgrade")?)
             {
                 return Ok(None);
@@ -1121,7 +1255,7 @@ impl AutomationEngine {
             let target = if let Some(hit) = hit {
                 encloses(scene, hit.rect).then_some((entity, hit.rect))
             } else if p.entry != "frog_prince" && p.scene_taps == 0 {
-                let y = if p.entry == "butterfly" { 40 } else { 48 };
+                let y = if p.entry == "butterfly" { 45 } else { 48 };
                 let bounds = v.region(46, y, 8, 6);
                 encloses(scene, bounds).then_some(("event_center", bounds))
             } else {
@@ -1138,7 +1272,8 @@ impl AutomationEngine {
                 }
                 return Ok(action);
             }
-            if p.scene_taps == 0 && elapsed < CAMERA_PAN_SETTLE * 2 {
+            if p.scene_taps == 0 && v.wait_until((p.last + CAMERA_PAN_SETTLE * 2).min(p.deadline()))
+            {
                 // Give a settling camera one further observation window. Missing
                 // evidence, especially a missing frog, never authorizes a blind tap.
                 return Ok(None);
@@ -1169,12 +1304,12 @@ impl AutomationEngine {
     ) -> Result<Option<Action>> {
         let p = *self.open_panel(marker, v.now);
         if marker == "travel_reward_popup" {
-            if v.now.saturating_duration_since(p.started) < Duration::from_millis(500) {
+            if v.wait_until(p.started + Duration::from_millis(500)) {
                 return Ok(None);
             }
             return Ok(self.panel_click(v, marker, marker, hit));
         }
-        if !p.settled(v.now, PANEL_SETTLE) {
+        if !p.settled(v, PANEL_SETTLE) {
             return Ok(None);
         }
         if p.closes > 0 || p.exhausted(v.now) {
@@ -1221,7 +1356,10 @@ impl AutomationEngine {
         v: &mut View<'_, D>,
         id: &'static str,
     ) -> Result<Option<Action>> {
-        if !enabled(v.c, id) || !self.ready(v, id) || !self.gate(v.c, id, ad_entry(id)) {
+        if !enabled(v.c, id) || !self.gate(v.c, id, ad_entry(id)) {
+            return Ok(None);
+        }
+        if !self.ready(v, id, false)? {
             return Ok(None);
         }
         let Some(hit) = v.hit(id)? else {
@@ -1268,19 +1406,32 @@ impl AutomationEngine {
         }
         Ok(action)
     }
-    fn ready<D: ?Sized>(&self, v: &View<'_, D>, id: &'static str) -> bool {
-        if id == "daily_mission" && self.daily_reopen_at.is_some_and(|at| v.now < at) {
-            return false;
-        }
-        if v.sidebar_failure
-            .is_some_and(|(failed, at)| failed == id && v.now < at)
+    fn ready<D: VisionDetector + ?Sized>(
+        &self,
+        v: &mut View<'_, D>,
+        id: &'static str,
+        visible: bool,
+    ) -> Result<bool> {
+        if (id == "daily_mission" && self.daily_reopen_at.is_some_and(|at| v.now < at))
+            || v.sidebar_failure
+                .is_some_and(|(failed, at)| failed == id && v.now < at)
             || self.sidebar_reopen_at.get(id).is_some_and(|at| v.now < *at)
         {
-            return false;
+            return Ok(false);
         }
-        self.history
-            .get(id)
-            .is_none_or(|last| v.now.saturating_duration_since(*last) >= cooldown(v.c, id))
+        let Some(last) = self.history.get(id) else {
+            return Ok(true);
+        };
+        let Some(at) = last.checked_add(cooldown(v.c, id)) else {
+            return Ok(false);
+        };
+        if at <= v.now {
+            return Ok(true);
+        }
+        if at - v.now <= Duration::from_secs(3) && (visible || v.visible(id)?) {
+            v.wait_until(at);
+        }
+        Ok(false)
     }
     fn reward<D: VisionDetector + ?Sized>(
         &mut self,
@@ -1296,8 +1447,8 @@ impl AutomationEngine {
         let p = self.open_panel(panel, v.now);
         if p.closes == 0 {
             // Do not preempt the fade-in, or close over a click still being processed.
-            if !p.settled(v.now, CLAIM_SETTLE)
-                || (claim.is_none() && v.now.saturating_duration_since(p.started) < CLAIM_SETTLE)
+            if !p.settled(v, CLAIM_SETTLE)
+                || (claim.is_none() && v.wait_until(p.started + CLAIM_SETTLE))
             {
                 return None;
             }
@@ -1333,8 +1484,8 @@ impl AutomationEngine {
         marker: &'static str,
     ) -> Result<Option<Action>> {
         let p = self.open_panel(marker, v.now);
-        let age = v.now.saturating_duration_since(p.started);
-        if marker == "cat_gift_done_marker" && age < Duration::from_millis(1800) {
+        if marker == "cat_gift_done_marker" && v.wait_until(p.started + Duration::from_millis(1800))
+        {
             return Ok(None);
         }
         if !enabled(v.c, "cat_gift_entry") {
@@ -1344,14 +1495,14 @@ impl AutomationEngine {
             return Ok(self.panel_region(v, marker, "cat_gift_box", v.region(48, 58, 4, 2)));
         }
         if marker == "cat_gift_claim_marker" && v.c.privileges.ad_free_pass && p.closes == 0 {
-            if !p.settled(v.now, CLAIM_SETTLE) {
+            if !p.settled(v, CLAIM_SETTLE) {
                 return Ok(None);
             }
             if p.actions < 3 && !p.exhausted(v.now) {
                 if let Some(hit) = v.hit("cat_gift_claim_all")? {
                     return Ok(self.panel_click(v, marker, "cat_gift_claim_all", hit));
                 }
-                if age < CLAIM_SETTLE {
+                if v.wait_until(p.started + CLAIM_SETTLE) {
                     return Ok(None);
                 }
             }
@@ -1366,7 +1517,7 @@ impl AutomationEngine {
             || !v.c.random_events.cat_feed
             || p.actions >= 3
             || p.exhausted(v.now)
-            || !p.settled(v.now, CLAIM_SETTLE)
+            || !p.settled(v, CLAIM_SETTLE)
         {
             return Ok(None);
         }
@@ -1394,7 +1545,7 @@ impl AutomationEngine {
                 && p.closes == 0
                 && let Some(hit) = v.hit("mail_claim_all")?
             {
-                if !p.settled(v.now, CLAIM_SETTLE) {
+                if !p.settled(v, CLAIM_SETTLE) {
                     return Ok(None);
                 }
                 if p.actions < 3 {
@@ -1408,7 +1559,7 @@ impl AutomationEngine {
                 && p.closes == 0
                 && let Some(hit) = v.hit("recipe_upgrade_btn")?
             {
-                if !p.settled(v.now, cooldown(v.c, "upgrade").max(PANEL_SETTLE)) {
+                if !p.settled(v, cooldown(v.c, "upgrade").max(PANEL_SETTLE)) {
                     return Ok(None);
                 }
                 if !p.exhausted(v.now) {
@@ -1417,7 +1568,7 @@ impl AutomationEngine {
             }
             return Ok(self.dismiss(v, marker, None));
         }
-        if !p.settled(v.now, PANEL_SETTLE) {
+        if !p.settled(v, PANEL_SETTLE) {
             return Ok(None);
         }
         if !p.exhausted(v.now) && p.closes == 0 {
@@ -1544,6 +1695,32 @@ mod tests {
         }
     }
     #[test]
+    fn deadlines_follow_observed_controls_and_successful_input() -> Result<()> {
+        let mut r = Rig::default();
+        r.c.upgrade.mode = UpgradeMode::Click;
+        r.c.upgrade.cooldown_ms = 1600;
+        r.c.features.auto_upgrade = true;
+        r.action(0, &["upgrade"])?;
+        let at = |ms| Some(r.start + Duration::from_millis(ms));
+        let upgrade_due = at(1600);
+        assert_eq!(r.engine.next_wake_at(), upgrade_due);
+        assert_eq!(r.tick(500, &["upgrade"])?, None);
+        assert_eq!(r.engine.next_wake_at(), upgrade_due);
+        assert_eq!(r.tick(600, &[])?, None);
+        assert_eq!(r.engine.next_wake_at(), None);
+        r.grant();
+        r.action(2000, &["event_snail"])?;
+        assert_eq!(r.tick(2250, &["event_snail"])?, None);
+        assert_eq!(
+            r.engine.next_wake_at(),
+            Some(r.start + Duration::from_millis(2900))
+        );
+        r.engine.reset_context();
+        assert_eq!(r.engine.next_wake_at(), None);
+        Ok(())
+    }
+
+    #[test]
     fn local_ocr_fallbacks_require_visual_evidence_and_entitlement() -> Result<()> {
         struct Reader<'a> {
             visible: &'a [&'static str],
@@ -1639,9 +1816,9 @@ mod tests {
             assert_eq!(a.map(|a| a.id), expected, "{visible:?}");
             assert_eq!(
                 reader.regions,
-                region
+                std::iter::once(Title::CoinBox)
+                    .chain(region)
                     .map(|title| title.region(&r.frame))
-                    .into_iter()
                     .collect::<Vec<_>>()
             );
             if let Some(action) = a {
@@ -1992,7 +2169,7 @@ mod tests {
                 r.rejected(900, &[entry], "event_center");
                 let guess = r.action(901, &[entry])?;
                 assert_eq!(guess.id, "event_center");
-                assert_eq!(guess.bounds.y, if entry == "butterfly" { 372 } else { 446 });
+                assert_eq!(guess.bounds.y, if entry == "butterfly" { 418 } else { 446 });
             }
             let failure_ms = if entry == "frog_prince" { 1800 } else { 1801 };
             assert_eq!(r.tick(failure_ms - 1, &[entry])?, None);

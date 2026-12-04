@@ -38,9 +38,10 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
     cache.validate_complete()?;
     assert_eq!(
         catalog.templates.len(),
-        60,
-        "stock manifest must ship all 60 IDs"
+        62,
+        "stock manifest must ship all 62 IDs"
     );
+    assert!(!cache.requires_ad_free("coin_box_title"));
     for id in [
         "offline_reward_entry",
         "jar_fairy_entry",

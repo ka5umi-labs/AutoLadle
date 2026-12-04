@@ -84,6 +84,8 @@ id = "event_snail"
 file = "event_snail.png"
 variants = ["event_snail_muffin.png"]
 threshold = 0.89
+click_bottom_box = { width = 10, height = 5 }
+click_offset_y = -9
 requires_ad_free = true
 roi = { anchor = "TopLeft", x = 0.0191570881, y = 0.2935483871, width = 0.1226053640, height = 0.1634408602 }
 min_saturation = 0.16
@@ -103,11 +105,11 @@ min_saturation = 0.12
 [[templates]]
 id = "hot_air_balloon"
 file = "hot_air_balloon.png"
-# Masked cat face scores 0.86733 on client12 at 102.5%.
+variants = ["hot_air_balloon_upright.png"]
 threshold = 0.86
 requires_ad_free = false
 roi = { anchor = "FullNormalized", x = 0.14, y = 0.0408602151, width = 0.72, height = 0.7182795699 }
-min_saturation = 0.30
+min_saturation = 0.20
 
 # client5.png: raw client (x,y,w,h) = 99,311,38,27
 [[templates]]
@@ -115,7 +117,7 @@ id = "recipe_bubble"
 file = "recipe_bubble.png"
 threshold = 0.84
 requires_ad_free = false
-roi = { anchor = "FullNormalized", x = 0.14, y = 0.1182795699, width = 0.72, height = 0.7526881720 }
+roi = { anchor = "FullNormalized", x = 0.14, y = 0.1182795699, width = 0.72, height = 0.798 }
 min_saturation = 0.07
 
 
@@ -163,11 +165,10 @@ roi = { anchor = "BottomCenter", x = -0.35153257, y = 0.01505376, width = 0.1590
 [[templates]]
 id = "camera_shutter"
 file = "camera_shutter.png"
+variants = ["camera_shutter_ring.png"]
 threshold = 0.90
-roi = { anchor = "FullNormalized", x = 0.39, y = 0.69, width = 0.14, height = 0.07 }
-click_bottom_box = { width = 12, height = 8 }
-click_offset_x = 20
-click_offset_y = 63
+roi = { anchor = "FullNormalized", x = 0.38, y = 0.69, width = 0.24, height = 0.17 }
+click_roi = { anchor = "BottomCenter", x = 0.0, y = 0.1935, width = 0.018, height = 0.008 }
 
 # 激活的「每日任务」带白色文字描边；与未选页签分开。
 # client20.png; canvas crop x=120, y=173, w=86, h=40
@@ -335,7 +336,7 @@ roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.
 [[templates]]
 id = "snail_entity"
 file = "snail_entity.png"
-variants = ["snail_entity_body.png", "snail_entity_muffin_body.png"]
+variants = ["snail_entity_body.png", "snail_entity_muffin_body.png", "snail_entity_xmas_body.png"]
 threshold = 0.90
 requires_ad_free = true
 click_bottom_box = { width = 12, height = 5 }
@@ -562,3 +563,22 @@ file = "travel_selected_cancel.png"
 source_scale = 1.02688172
 threshold = 0.82
 roi = { anchor = "TopLeft", x = 0.70370370, y = 0.32041885, width = 0.15740741, height = 0.05968586 }
+
+# Fixed instruction strip. Its center sits directly below the gold paw.
+[[templates]]
+id = "coin_box_marker"
+file = "coin_box_marker.png"
+threshold = 0.90
+requires_ad_free = false
+roi = { anchor = "FullNormalized", x = 0.34, y = 0.635, width = 0.32, height = 0.055 }
+click_bottom_box = { width = 10, height = 8 }
+click_offset_y = -89
+
+# Fixed header shared by the unopened box and its reward page.
+[[templates]]
+id = "coin_box_title"
+file = "coin_box_title.png"
+source_scale = 1.02688
+threshold = 0.90
+requires_ad_free = false
+roi = { anchor = "FullNormalized", x = 0.27, y = 0.22, width = 0.46, height = 0.06 }

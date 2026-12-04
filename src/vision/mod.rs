@@ -1,4 +1,5 @@
 //! Client-pixel image data and CPU-only recognition. No platform handles or global caches.
+pub mod butterfly;
 pub mod cat_play;
 mod chrome;
 pub mod matcher;

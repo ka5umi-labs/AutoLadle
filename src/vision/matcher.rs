@@ -393,9 +393,11 @@ impl Pattern {
         let mut half = None;
         if w >= 20
             && h >= 20
-            && roi.width - w >= 16
-            && roi.height - h >= 16
-            && u64::from(roi.width - w + 1) * u64::from(roi.height - h + 1) >= 4096
+            && roi.width.saturating_sub(w) >= 16
+            && roi.height.saturating_sub(h) >= 16
+            && u64::from(roi.width.saturating_sub(w) + 1)
+                * u64::from(roi.height.saturating_sub(h) + 1)
+                >= 4096
         {
             let mut points = Vec::new();
             for y in 0..h / 2 {
@@ -620,15 +622,17 @@ pub(super) fn downsample(frame: &FrameBuffer, roi: Rect, out: &mut Vec<u8>) {
     let w = (roi.width / 2) as usize;
     let height = (roi.height / 2) as usize;
     out.resize(4 * w * height, 0);
+    if out.is_empty() {
+        return;
+    }
     for (phase, plane) in out.chunks_exact_mut(w * height).enumerate() {
         let dx = phase % 2;
         let dy = phase / 2;
         let used_w = (roi.width as usize - dx) / 2;
-        for (y, row) in plane
-            .chunks_exact_mut(w)
-            .take((roi.height as usize - dy) / 2)
-            .enumerate()
-        {
+        let used_h = (roi.height as usize - dy) / 2;
+        plane[used_h * w..].fill(0);
+        for (y, row) in plane.chunks_exact_mut(w).take(used_h).enumerate() {
+            row[used_w..].fill(0);
             let i = (roi.y as usize + 2 * y + dy) * pitch + roi.x as usize + dx;
             let upper = frame.gray[i..i + 2 * used_w].as_chunks::<2>().0;
             let lower = frame.gray[i + pitch..i + pitch + 2 * used_w]

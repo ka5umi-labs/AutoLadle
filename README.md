@@ -67,7 +67,7 @@ cargo run --release --example score_capture -- captures/client-17960200273139787
 cargo run --release --example score_capture -- captures/client-1796020086291571400.png --scale 0.8 butterfly_reward_marker claim_reward
 ```
 
-五张报告图的原始分数、插值对照与成本测量见 `docs/reward-calibration.md`。`accepted_zncc` 是通过所有门槛的实际匹配分数，不是概率；`-` 表示没有候选通过，而非得分为零。`canvas_rect` 是去掉标题栏后的识别框；`action_canvas_rect` 是应用裁框和点击偏移后的画布框，`action_client_rect` 是原生尺寸加回本帧白栏后的客户区框（合成缩放时为 `-`）。标记的框仅用于诊断，不表示应点击标记。食谱面板与按钮坐标实例见 `docs/recipe-calibration.md`。缩放参数只影响该次离线回放。
+五张报告图的原始分数、插值对照与成本测量见 `docs/reward-calibration.md`。`accepted_score` 对静态模板显示通过门槛的 ZNCC 分数；黄金蝴蝶实体的动态蝶翼与星光规则通过时显示 `1.00000`；`-` 表示没有候选通过，而非得分为零。`canvas_rect` 是去掉标题栏后的识别框；`action_canvas_rect` 是应用裁框和点击偏移后的画布框，`action_client_rect` 是原生尺寸加回本帧白栏后的客户区框（合成缩放时为 `-`）。标记的框仅用于诊断，不表示应点击标记。食谱面板与按钮坐标实例见 `docs/recipe-calibration.md`。缩放参数只影响该次离线回放。
 
 遇到研究食谱页“看见按钮但鼠标未移”的情况，可先回放：
 

@@ -103,7 +103,7 @@ fn main() -> Result<()> {
         f.width,
         f.height
     );
-    println!("id\tthreshold\taccepted_zncc\tcanvas_rect\taction_canvas_rect\taction_client_rect");
+    println!("id\tthreshold\taccepted_score\tcanvas_rect\taction_canvas_rect\taction_client_rect");
     for entry in catalog.templates {
         if !ids.is_empty() && !ids.contains(&entry.id) {
             continue;

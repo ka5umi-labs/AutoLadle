@@ -13,6 +13,24 @@ use tempfile::TempDir;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
+#[test]
+fn half_plane_padding_is_clean_after_shrinking_the_roi() {
+    let f = frame(24, 20);
+    let mut used = vec![255; 480];
+    for (width, height) in [(21, 17), (16, 14), (1, 1)] {
+        let r = Rect {
+            x: 1,
+            y: 1,
+            width,
+            height,
+        };
+        let mut fresh = Vec::new();
+        super::matcher::downsample(&f, r, &mut used);
+        super::matcher::downsample(&f, r, &mut fresh);
+        assert_eq!(used, fresh);
+    }
+}
+
 fn patch() -> GrayImage {
     GrayImage::from_fn(24, 20, |x, y| {
         Luma([((x * 17 + y * 41 + x * y * 13) % 181 + 12) as u8])
@@ -251,6 +269,8 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
         "camera_mission",
         "recipe_book",
         "camera_shutter",
+        "coin_box_marker",
+        "coin_box_title",
         "camera_preview",
         "task_claim",
         "achievement_tab",

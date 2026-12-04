@@ -23,6 +23,8 @@ pub enum Title {
     Jar,
     Travel,
     Invite,
+    CoinBox,
+    CoinInstruction,
 }
 impl Title {
     // The in-scene jar offer sits below and to the right of the centered reward card.
@@ -47,6 +49,8 @@ impl Title {
             Self::Reward => (25, 30, 50, 18),
             Self::Jar => (33, 57, 48, 7),
             Self::Travel => (27, 10, 46, 8),
+            Self::CoinBox => (26, 22, 48, 6),
+            Self::CoinInstruction => (30, 64, 40, 5),
             Self::Invite => (26, 10, 48, 9),
         };
         let scale = |size: u32, p: u32| (u64::from(size) * u64::from(p) / 100) as u32;
@@ -63,6 +67,12 @@ pub fn normalize(text: &str) -> String {
 }
 pub fn travel_title(text: &str) -> bool {
     text.contains("旅行") || text.contains("蓝天")
+}
+pub fn coin_box_title(text: &str) -> bool {
+    text.contains("出现金币箱子")
+}
+pub fn coin_instruction(text: &str) -> bool {
+    text.contains("点击金币按钮")
 }
 pub fn invite_title(text: &str) -> bool {
     text.contains("邀请")

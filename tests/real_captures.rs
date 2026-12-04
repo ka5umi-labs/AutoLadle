@@ -97,6 +97,30 @@ const ROUND_TWELVE: &[(u8, &str)] = &[
     (HUD_542, "client-1796134923901434600.png"),
     (WECHAT_AUTH, "client-1796134933543982000.png"),
 ];
+const COIN_BOX: u8 = 81;
+const BARE_SHUTTER: u8 = 82;
+const XMAS_SNAIL: u8 = 83;
+const UPGRADE_HUD: u8 = 84;
+const BALLOON_HUD: u8 = 85;
+const ROUND_THIRTEEN: &[(u8, &str)] = &[
+    (COIN_BOX, "client-1796202933519774200.png"),
+    (BARE_SHUTTER, "client-1796202964615506600.png"),
+    (XMAS_SNAIL, "client-1796217125569693500.png"),
+    (UPGRADE_HUD, "client-1796217212641370300.png"),
+    (BALLOON_HUD, "client-1796217301792633000.png"),
+];
+const NIGHT_FIRST: u8 = 86;
+const NIGHT_NEXT: u8 = 87;
+const ROUND_FOURTEEN: &[(u8, &str)] = &[
+    (NIGHT_FIRST, "client-1796307020705383400.png"),
+    (NIGHT_NEXT, "client-1796307026292278900.png"),
+];
+const COIN_RESULT: u8 = 88;
+const AQUARIUM_SNAIL: u8 = 89;
+const ROUND_FIFTEEN: &[(u8, &str)] = &[
+    (COIN_RESULT, "client-1796309641847945900.png"),
+    (AQUARIUM_SNAIL, "client-1796309730443012200.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -119,6 +143,9 @@ fn filename(n: u8) -> String {
         .chain(ROUND_TEN)
         .chain(ROUND_ELEVEN)
         .chain(ROUND_TWELVE)
+        .chain(ROUND_THIRTEEN)
+        .chain(ROUND_FOURTEEN)
+        .chain(ROUND_FIFTEEN)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -157,6 +184,9 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         ROUND_TEN,
         ROUND_ELEVEN,
         ROUND_TWELVE,
+        ROUND_THIRTEEN,
+        ROUND_FOURTEEN,
+        ROUND_FIFTEEN,
     ] {
         let mut present = false;
         for (_, name) in session {
@@ -182,6 +212,9 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
                 11..=29 => (522, 985),
                 SNAIL..=RECIPE => (535, 1008),
                 SHUTTER_542..=WECHAT_AUTH => (542, 1010),
+                COIN_BOX | BARE_SHUTTER => (543, 1010),
+                XMAS_SNAIL..=BALLOON_HUD => (546, 1010),
+                NIGHT_FIRST..=AQUARIUM_SNAIL => (552, 1010),
                 66..=77 => (541, 1010),
                 _ => (540, 1010),
             },
@@ -273,7 +306,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 60);
+    assert_eq!(annotated.len(), 62);
     Ok(())
 }
 
@@ -350,6 +383,9 @@ const LABELS: &[Label] = &[
             67,
             HUD_542,
             WECHAT_AUTH,
+            UPGRADE_HUD,
+            XMAS_SNAIL,
+            BALLOON_HUD,
         ],
         (56, 802, 82, 837),
     ),
@@ -384,6 +420,10 @@ const LABELS: &[Label] = &[
             67,
             HUD_542,
             WECHAT_AUTH,
+            XMAS_SNAIL,
+            BALLOON_HUD,
+            AQUARIUM_SNAIL,
+            NIGHT_FIRST,
         ],
         (10, 965, 510, 985),
     ),
@@ -393,7 +433,25 @@ const LABELS: &[Label] = &[
     label(
         "recipe_book",
         &[
-            2, 3, 4, 5, 6, 7, 9, 12, 13, 28, HUD_540, 52, 53, 54, 55, 66, HUD_542,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            12,
+            13,
+            28,
+            HUD_540,
+            52,
+            53,
+            54,
+            55,
+            66,
+            HUD_542,
+            XMAS_SNAIL,
+            BALLOON_HUD,
         ],
         (382, 820, 436, 883),
     ),
@@ -402,24 +460,81 @@ const LABELS: &[Label] = &[
     label("frog_prince", &[6, 7, 52, 53, 54, 55], (16, 343, 69, 397)),
     label(
         "butterfly",
-        &[2, 3, 4, 5, 6, 7, 9, 13, 28, HUD_540, 46, 47, 48, 49, 50],
+        &[
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            9,
+            13,
+            28,
+            HUD_540,
+            46,
+            47,
+            48,
+            49,
+            50,
+            XMAS_SNAIL,
+            NIGHT_FIRST,
+            NIGHT_NEXT,
+        ],
         (13, 350, 68, 459),
     ),
-    label("event_snail", &[2, 3, 4, 5, 28, 66, 67], (11, 345, 70, 399)),
+    label(
+        "event_snail",
+        &[
+            2,
+            3,
+            4,
+            5,
+            28,
+            66,
+            67,
+            XMAS_SNAIL,
+            UPGRADE_HUD,
+            BALLOON_HUD,
+            AQUARIUM_SNAIL,
+        ],
+        (11, 345, 70, 399),
+    ),
     // Raw-client centers from the scene itself, not the left-rail icons. The
     // frog and snail have speech bubbles; the airborne yellow pair is above the snail.
     label("frog_entity", &[7, 52, 53, 54, 55], (255, 499, 268, 522)),
-    label("snail_entity", &[28, 67], (252, 493, 272, 524)),
-    label("butterfly_entity", &[28], (245, 430, 258, 441)),
+    label("snail_entity", &[28, 67, XMAS_SNAIL], (252, 493, 272, 524)),
+    label(
+        "butterfly_entity",
+        &[28, NIGHT_FIRST, NIGHT_NEXT],
+        (245, 430, 258, 441),
+    ),
     label("jar_fairy", &[12, 56], (86, 439, 466, 704)),
-    label("hot_air_balloon", &[12], (61, 57, 450, 361)),
-    label("recipe_bubble", &[5, 9, 13], (18, 269, 502, 872)),
+    label(
+        "hot_air_balloon",
+        &[12, BARE_SHUTTER, BALLOON_HUD],
+        (61, 57, 450, 361),
+    ),
+    label(
+        "recipe_bubble",
+        &[5, 9, 13, BALLOON_HUD],
+        (18, 269, 502, 872),
+    ),
     label(
         "claim_reward",
         &[8, 10, 11, 12, 56, 29, 68, SNAIL, BUTTERFLY],
         (185, 544, 367, 701),
     ),
-    label("camera_shutter", &[24, SHUTTER_542], (218, 717, 306, 750)),
+    label(
+        "coin_box_title",
+        &[COIN_BOX, COIN_RESULT],
+        (166, 276, 376, 309),
+    ),
+    label("coin_box_marker", &[COIN_BOX], (202, 674, 343, 703)),
+    label(
+        "camera_shutter",
+        &[24, SHUTTER_542, BARE_SHUTTER],
+        (218, 717, 306, 750),
+    ),
     // The download glyph remains visible under the client26 success overlay.
     label("camera_preview", &[25, 26], (45, 891, 112, 976)),
     label("task_claim", &[20, 22], (365, 274, 449, 720)),
@@ -533,6 +648,7 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
         5 => &[(115, 322), (420, 631)],
         9 => &[(443, 688), (177, 801), (417, 829)],
         13 => &[(270, 340)],
+        BALLOON_HUD => &[(242, 911)],
         _ => &[],
     };
     centers
@@ -542,12 +658,22 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
 // Recognition still has to find a real price coin, even though dispatch targets slot one.
 fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
     let (first, pitch, height) = match n {
-        HUD_540..=50 | FROG_EDGE..=60 | 66 | 67 | HUD_542 | WECHAT_AUTH => (27, 64, 1010),
+        NIGHT_FIRST | AQUARIUM_SNAIL => (30, 72, 1010),
+        HUD_540..=50
+        | FROG_EDGE..=60
+        | 66
+        | 67
+        | HUD_542
+        | WECHAT_AUTH
+        | XMAS_SNAIL
+        | BALLOON_HUD => (27, 64, 1010),
         1..=10 => (29, 62, 981),
         _ => (26, 62, 985),
     };
     let occupied = if (FIRST_JAR_FLASH..=50).contains(&n) {
         6
+    } else if matches!(n, NIGHT_FIRST | AQUARIUM_SNAIL) {
+        2
     } else {
         8
     };
@@ -558,6 +684,18 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
 // Exact rectangles of the pictured controls, in the original uncropped client.
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
+        (NIGHT_FIRST | NIGHT_NEXT, "butterfly") => (23, 367, 59, 397),
+        (NIGHT_FIRST, "butterfly_entity") => (281, 509, 298, 522),
+        (NIGHT_NEXT, "butterfly_entity") => (262, 501, 278, 513),
+        (NIGHT_FIRST | AQUARIUM_SNAIL, "collect_dishes") => (23, 993, 111, 1009),
+        (66 | 67 | XMAS_SNAIL..=BALLOON_HUD | AQUARIUM_SNAIL, "event_snail") => (20, 364, 66, 404),
+        (BARE_SHUTTER, "camera_shutter") => (225, 775, 319, 867),
+        (BARE_SHUTTER, "hot_air_balloon") => (119, 136, 192, 198),
+        (BALLOON_HUD, "hot_air_balloon") => (230, 188, 313, 250),
+        (BALLOON_HUD, "recipe_bubble") => (219, 888, 266, 933),
+        (XMAS_SNAIL, "snail_entity") => (219, 634, 281, 694),
+        (XMAS_SNAIL, "butterfly") => (17, 420, 65, 465),
+        (XMAS_SNAIL | BALLOON_HUD, "collect_dishes") => (12, 989, 538, 1010),
         (2..=5, "travel_entry") => (462, 416, 502, 452),
         (7 | 9 | 28, "travel_entry") => (462, 469, 504, 507),
         (12 | 13, "travel_entry") => (463, 524, 504, 560),
@@ -570,9 +708,14 @@ fn area(n: u8, l: &Label) -> BoxPx {
         (56, "jar_fairy_entry") => (270, 880, 326, 920),
         (HUD_540, "offline_reward_entry") => (220, 851, 311, 929),
         (HUD_540..=50 | FROG_EDGE..=60, "collect_dishes") => (13, 991, 525, 1010),
-        (HUD_540 | FROG_EDGE..=60 | 67 | HUD_542 | WECHAT_AUTH, "upgrade") => (57, 829, 84, 857),
+        (
+            HUD_540 | FROG_EDGE..=60 | 67 | HUD_542 | WECHAT_AUTH | XMAS_SNAIL..=BALLOON_HUD,
+            "upgrade",
+        ) => (57, 829, 84, 857),
         (HUD_540..=50, "daily_mission") => (480, 174, 519, 208),
-        (HUD_540 | FROG_EDGE..=55 | 66 | HUD_542, "recipe_book") => (398, 849, 450, 901),
+        (HUD_540 | FROG_EDGE..=55 | 66 | HUD_542 | XMAS_SNAIL | BALLOON_HUD, "recipe_book") => {
+            (398, 849, 450, 901)
+        }
         (FIRST_JAR_FLASH..=50, "jar_fairy_entry") => (261, 850, 338, 930),
         (FROG_EDGE..=55, "frog_prince") => (24, 361, 59, 402),
         (FROG_LOWER_PAN, "frog_entity") => (252, 504, 291, 571),
@@ -708,7 +851,11 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                 ));
             } else if let Some((r, score)) = hit {
                 if n >= SNAIL || l.id == "claim_reward" {
-                    println!("{} @ {pct}% / {}: ZNCC {score:.4} {r:?}", filename(n), l.id);
+                    println!(
+                        "{} @ {pct}% / {}: score {score:.4} {r:?}",
+                        filename(n),
+                        l.id
+                    );
                 }
                 let (x, y) = project(r);
                 let bounds = area(n, l);
@@ -778,7 +925,8 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                 }
                 if matches!(
                     l.id,
-                    "recipe_upgrade_btn"
+                    "event_snail"
+                        | "recipe_upgrade_btn"
                         | "travel_entry"
                         | "recipe_book"
                         | "jar_fairy_entry"
@@ -794,6 +942,9 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                         "recipe_upgrade_btn" => recipe_core(n),
                         "jar_fairy_entry" if n >= FIRST_JAR_FLASH => (270, 883, 325, 918),
                         "jar_fairy_entry" => (266, 859, 317, 896),
+                        "recipe_book" if matches!(n, XMAS_SNAIL | BALLOON_HUD) => {
+                            (409, 858, 444, 897)
+                        }
                         "recipe_book" if n == HUD_540 || n >= FROG_EDGE => (402, 859, 438, 896),
                         "recipe_book" => (388, 836, 423, 873),
                         _ => bounds,
@@ -813,6 +964,132 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
         }
     }
     Ok((positives, negatives, mistakes))
+}
+#[test]
+fn night_butterfly_follow_up_and_claim_at_each_scale() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    // client10 is the butterfly reward page in the required base corpus.
+    const REWARD: u8 = 10;
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.random_events.butterfly = true;
+    cfg.privileges.ad_free_pass = true;
+    for &(n, _) in ROUND_FOURTEEN {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        let popup = corpus
+            .frames
+            .get(&REWARD)
+            .ok_or_else(|| problem("missing butterfly reward capture"))?;
+        for scale in SCALES {
+            let scene = scaled(original, scale)?;
+            let reward = scaled(popup, scale)?;
+            let mut engine = AutomationEngine::new();
+            let now = Instant::now();
+            for (ms, id, frame, source, key) in [
+                (0, Some("butterfly"), &scene, original, n),
+                (899, None, &scene, original, n),
+                (900, Some("butterfly_entity"), &scene, original, n),
+                (901, Some("claim_reward"), &reward, popup, REWARD),
+            ] {
+                corpus.cache.prepare(frame.width, frame.height)?;
+                if key == REWARD {
+                    assert!(
+                        corpus
+                            .cache
+                            .detect("butterfly_reward_marker", frame)
+                            .is_some()
+                    );
+                }
+                let action = observe(
+                    &mut engine,
+                    &cfg,
+                    frame,
+                    &corpus.cache,
+                    now + Duration::from_millis(ms),
+                )?;
+                assert_eq!(
+                    action.map(|a| a.id),
+                    id,
+                    "{} @ {scale}, {ms} ms",
+                    filename(n)
+                );
+                if let Some(a) = action {
+                    assert_eq!(a.kind, ActionKind::Click);
+                    let label = LABELS
+                        .iter()
+                        .find(|l| l.id == a.id)
+                        .ok_or_else(|| problem(a.id))?;
+                    for (x, y) in [
+                        (a.x, a.y),
+                        (a.bounds.x, a.bounds.y),
+                        (
+                            a.bounds.x + a.bounds.width - 1,
+                            a.bounds.y + a.bounds.height - 1,
+                        ),
+                    ] {
+                        let (cx, cy) = original_point(x, y, frame, source);
+                        assert!(
+                            inside(area(key, label), cx, cy),
+                            "{} @ {scale}: {} ({cx},{cy})",
+                            filename(n),
+                            a.id
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dynamic_butterfly_across_real_corpus() -> Result<()> {
+    let Some(corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut hits = 0;
+    let mut misses = 0;
+    let label = LABELS
+        .iter()
+        .find(|l| l.id == "butterfly_entity")
+        .ok_or_else(|| problem("missing butterfly label"))?;
+    for (&n, original) in corpus.frames {
+        for scale in SCALES {
+            let frame = scaled(original, scale)?;
+            let hit = autoladle::vision::butterfly::locate(&frame);
+            assert_eq!(
+                hit.is_some(),
+                label.present.contains(&n),
+                "{} @ {scale}: {hit:?}",
+                filename(n)
+            );
+            if let Some(r) = hit {
+                hits += 1;
+                let bounds = if n == 28 {
+                    (243, 429, 273, 442)
+                } else {
+                    area(n, label)
+                };
+                assert!(inside_safe_scene(&frame, r));
+                for (x, y) in [(r.x, r.y), (r.x + r.width - 1, r.y + r.height - 1)] {
+                    let (cx, cy) = original_point(x, y, &frame, original);
+                    assert!(
+                        inside(bounds, cx, cy),
+                        "{} @ {scale}: ({cx},{cy}) outside {bounds:?}",
+                        filename(n)
+                    );
+                }
+            } else {
+                misses += 1;
+            }
+        }
+    }
+    println!("dynamic butterfly: {hits} hits, {misses} true negatives, 0 false positives");
+    Ok(())
 }
 #[test]
 fn real_corpus_recognition_and_click_geometry() -> Result<()> {
@@ -1367,7 +1644,7 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
             blind.idle(start, 900)?;
         } else {
             let y = if matches!(event, Event::Butterfly) {
-                40
+                45
             } else {
                 48
             };
@@ -2376,12 +2653,242 @@ fn emerged_jar_claims_once_at_all_five_scales() -> Result<()> {
 // Original-client centers of the inner shutter circles. The sampled click and
 // every possible corner of its box must fit within 14 px of these centers.
 fn in_shutter_core(n: u8, x: u32, y: u32) -> bool {
-    let (cx, cy) = if n == SHUTTER_542 {
+    let (cx, cy) = if matches!(n, SHUTTER_542 | BARE_SHUTTER) {
         (271, 821)
     } else {
         (262, 800)
     };
     x.abs_diff(cx).pow(2) + y.abs_diff(cy).pow(2) <= 14 * 14
+}
+
+// Simulate a template miss with deterministic text only in the specified OCR region.
+struct CoinOcr(autoladle::vision::ocr::Title, &'static str);
+impl VisionDetector for CoinOcr {
+    fn detect(&mut self, _: &FrameBuffer, _: &'static str) -> Result<Option<Detection>> {
+        Ok(None)
+    }
+    fn recognize_text(&mut self, frame: &FrameBuffer, roi: Rect) -> Result<Option<String>> {
+        Ok((roi == self.0.region(frame)).then(|| self.1.to_owned()))
+    }
+}
+
+#[test]
+fn coin_box_open_then_dismiss_at_all_scales() -> Result<()> {
+    use autoladle::{
+        platform::ocr::WindowsOcr,
+        vision::ocr::{TextRecognizer, Title},
+    };
+    struct MissedTitle<'a> {
+        templates: RealDetector<'a>,
+        ocr: &'a mut WindowsOcr,
+    }
+    impl VisionDetector for MissedTitle<'_> {
+        fn detect(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
+            if id == "coin_box_title" {
+                return Ok(None);
+            }
+            self.templates.detect(frame, id)
+        }
+        fn recognize_text(&mut self, frame: &FrameBuffer, roi: Rect) -> Result<Option<String>> {
+            if self.ocr.is_available() {
+                return self.ocr.recognize_region(frame, roi);
+            }
+            CoinOcr(Title::CoinBox, "出现金币箱子！").recognize_text(frame, roi)
+        }
+    }
+    let mut reader = WindowsOcr::try_chinese();
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let (Some(unopened), Some(result)) = (
+        corpus.frames.get(&COIN_BOX),
+        corpus.frames.get(&COIN_RESULT),
+    ) else {
+        return Ok(());
+    };
+    for scale in SCALES {
+        let first = scaled(unopened, scale)?;
+        let second = scaled(result, scale)?;
+        for use_ocr in [false, true] {
+            let mut cfg = isolated();
+            cfg.features.auto_random_events = true;
+            cfg.features.auto_popup_recovery = false;
+            cfg.privileges.ad_free_pass = false;
+            let mut engine = AutomationEngine::new();
+            let now = Instant::now();
+            corpus.cache.prepare(first.width, first.height)?;
+            let open = observe(&mut engine, &cfg, &first, &corpus.cache, now)?
+                .ok_or_else(|| problem("missing coin button click"))?;
+            assert_eq!((open.id, open.kind), ("coin_box_marker", ActionKind::Click));
+            let (cx, cy) = original_point(open.x, open.y, &first, unopened);
+            assert!(cx.abs_diff(272).pow(2) + cy.abs_diff(604).pow(2) < 14 * 14);
+            corpus.cache.prepare(second.width, second.height)?;
+            let mut ocr = MissedTitle {
+                templates: RealDetector(&corpus.cache),
+                ocr: &mut reader,
+            };
+            let mut detector = RealDetector(&corpus.cache);
+            let detector: &mut dyn VisionDetector = if use_ocr { &mut ocr } else { &mut detector };
+            for (ms, random, recovery, closes) in [
+                (1, true, false, true),
+                (2, true, false, false),
+                (3000, false, false, false),
+                (4000, false, true, true),
+                (8000, false, true, true),
+                (12000, true, true, false),
+            ] {
+                cfg.features.auto_random_events = random;
+                cfg.features.auto_popup_recovery = recovery;
+                let mut sink = Recorder::default();
+                let action = engine.step(
+                    &cfg,
+                    &second,
+                    detector,
+                    &mut sink,
+                    now + Duration::from_millis(ms),
+                )?;
+                assert_eq!(sink.0, action);
+                assert_eq!(
+                    action.is_some(),
+                    closes,
+                    "scale={scale} OCR={use_ocr} t={ms}"
+                );
+                if let Some(a) = action {
+                    assert_eq!(
+                        (a.id, a.kind),
+                        ("coin_box_title", ActionKind::ClickBackdrop)
+                    );
+                    assert!(backdrops(&second).contains(&a.bounds) && a.bounds.contains(a.x, a.y));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn aquarium_snail_dispatch_at_all_scales() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let Some(original) = corpus.frames.get(&AQUARIUM_SNAIL) else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.privileges.ad_free_pass = true;
+    cfg.random_events.event_snail = true;
+    for scale in SCALES {
+        let frame = scaled(original, scale)?;
+        corpus.cache.prepare(frame.width, frame.height)?;
+        let a = observe(
+            &mut AutomationEngine::new(),
+            &cfg,
+            &frame,
+            &corpus.cache,
+            Instant::now(),
+        )?
+        .ok_or_else(|| problem("missing aquarium snail"))?;
+        assert_eq!((a.id, a.kind), ("event_snail", ActionKind::Click));
+        let (x, y) = original_point(a.x, a.y, &frame, original);
+        assert!(inside((24, 367, 63, 403), x, y));
+    }
+    Ok(())
+}
+
+#[test]
+fn coin_box_local_ocr_requires_gold_and_shade() -> Result<()> {
+    use autoladle::vision::ocr::Title;
+    let Some(corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let Some(frame) = corpus.frames.get(&COIN_BOX) else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    let mut run = AutomationEngine::new();
+    let mut reader = CoinOcr(Title::CoinInstruction, "请点击金币按钮！");
+    let mut sink = Recorder::default();
+    let now = Instant::now();
+    let a = run
+        .step(&cfg, frame, &mut reader, &mut sink, now)?
+        .ok_or_else(|| problem("missing local OCR coin click"))?;
+    assert_eq!(a.id, "coin_box_marker");
+    assert!(a.bounds.contains(272, 604 - TOP));
+    for (r, color) in [
+        (percent_rect(frame, 3, 4, 4, 2), [255; 3]),
+        (percent_rect(frame, 49, 57, 2, 1), [0; 3]),
+    ] {
+        let mut changed = fixture(frame);
+        paint(&mut changed, r, color);
+        assert!(changed.refresh_gray());
+        assert!(
+            AutomationEngine::new()
+                .step(&cfg, &changed, &mut reader, &mut Recorder::default(), now)?
+                .is_none()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn coin_box_and_balloon_hud_dispatch_at_all_scales() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    for scale in SCALES {
+        for n in [COIN_BOX, BALLOON_HUD] {
+            let Some(original) = corpus.frames.get(&n) else {
+                continue;
+            };
+            let frame = scaled(original, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            let now = Instant::now();
+            let mut cfg = isolated();
+            let mut engine = AutomationEngine::new();
+            if n == COIN_BOX {
+                cfg.features.auto_popup_recovery = true;
+                assert_eq!(
+                    observe(&mut engine, &cfg, &frame, &corpus.cache, now)?,
+                    None
+                );
+                cfg.features.auto_random_events = true;
+                cfg.privileges.ad_free_pass = false;
+                let a = observe(&mut engine, &cfg, &frame, &corpus.cache, now)?
+                    .ok_or_else(|| problem("missing gold paw"))?;
+                assert_eq!((a.id, a.kind), ("coin_box_marker", ActionKind::Click));
+                let r = a.bounds;
+                for x in [r.x, r.x + r.width - 1] {
+                    for y in [r.y, r.y + r.height - 1] {
+                        let (cx, cy) = original_point(x, y, &frame, original);
+                        assert!(cx.abs_diff(272).pow(2) + cy.abs_diff(604).pow(2) < 14 * 14);
+                    }
+                }
+            } else {
+                cfg.features.auto_random_events = true;
+                cfg.privileges.ad_free_pass = true;
+                cfg.random_events.recipe_bubble = true;
+                for (balloon, snail, id) in [
+                    (true, true, "hot_air_balloon"),
+                    (false, true, "event_snail"),
+                    (false, false, "recipe_bubble"),
+                ] {
+                    cfg.random_events.hot_air_balloon = balloon;
+                    cfg.random_events.event_snail = snail;
+                    let action = observe(
+                        &mut AutomationEngine::new(),
+                        &cfg,
+                        &frame,
+                        &corpus.cache,
+                        now,
+                    )?;
+                    assert_eq!(action.map(|a| a.id), Some(id));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -2392,7 +2899,7 @@ fn opaque_camera_bubble_dispatches_inside_shutter_at_all_scales() -> Result<()> 
     let mut cfg = isolated();
     cfg.features.auto_random_events = true;
     cfg.random_events.camera_mission = true;
-    for n in [24, SHUTTER_542] {
+    for n in [24, SHUTTER_542, BARE_SHUTTER] {
         let Some(original) = corpus.frames.get(&n) else {
             continue;
         };
@@ -2554,8 +3061,12 @@ fn seasonal_snails_land_on_body_and_claim_with_name_hidden_at_all_scales() -> Re
     for (entry, entity, reward, body, name_y) in [
         (2, 28, 29, (247, 504, 279, 529), 455),
         (66, 67, 68, (257, 528, 289, 542), 469),
+        (66, XMAS_SNAIL, 68, (234, 676, 269, 691), 469),
     ] {
-        if !corpus.frames.contains_key(&entry) {
+        if ![entry, entity, reward]
+            .iter()
+            .all(|n| corpus.frames.contains_key(n))
+        {
             continue;
         }
         for scale in SCALES {
@@ -2803,6 +3314,8 @@ fn chinese_ocr_reads_local_capture_titles() -> Result<()> {
         (29, Title::Reward, "event_snail"),
         (57, Title::Invite, "invite"),
         (69, Title::Travel, "travel"),
+        (COIN_BOX, Title::CoinInstruction, "coin instruction"),
+        (COIN_RESULT, Title::CoinBox, "coin box"),
     ] {
         let Some(frame) = corpus.frames.get(&n) else {
             continue;
@@ -2813,6 +3326,8 @@ fn chinese_ocr_reads_local_capture_titles() -> Result<()> {
         eprintln!("client{n} {title:?} OCR {text:?}");
         assert!(
             match title {
+                Title::CoinBox => ocr::coin_box_title(&text),
+                Title::CoinInstruction => ocr::coin_instruction(&text),
                 Title::Travel => ocr::travel_title(&text),
                 Title::Invite => ocr::invite_title(&text),
                 _ => ocr::reward_owner(&text).is_some_and(|(_, id)| id == owner),

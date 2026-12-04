@@ -34,12 +34,14 @@ pub fn sample_point(rng: &mut impl Rng, rect: Rect, margin: f32) -> Option<(u32,
 pub struct ScanSchedule {
     since_break: Instant,
     rng: SmallRng,
+    micro_break: bool,
 }
 
 impl ScanSchedule {
     pub fn new(now: Instant) -> Self {
         Self {
             since_break: now,
+            micro_break: false,
             rng: SmallRng::from_rng(&mut rand::rng()),
         }
     }
@@ -57,12 +59,14 @@ impl ScanSchedule {
             )
             .max(1),
         );
+        self.micro_break = false;
         if !config.micro_break_enabled {
             self.reset(now);
         } else if now.saturating_duration_since(self.since_break)
             >= Duration::from_secs(config.micro_break_interval_secs)
         {
             self.reset(now);
+            self.micro_break = true;
             return base.saturating_add(Duration::from_millis(between(
                 &mut self.rng,
                 config.micro_break_min_ms,
@@ -70,6 +74,33 @@ impl ScanSchedule {
             )));
         }
         base
+    }
+    pub fn align_wake(
+        &mut self,
+        base: Duration,
+        wake_at: Option<Instant>,
+        now: Instant,
+    ) -> Duration {
+        let Some(at) = wake_at else {
+            return base;
+        };
+        if self.micro_break {
+            return base;
+        }
+        let remaining = at.saturating_duration_since(now);
+        let jitter = Duration::from_millis(between(&mut self.rng, 40, 120));
+        if remaining > base && remaining <= base.saturating_add(Duration::from_millis(1200)) {
+            remaining
+                .max(Duration::from_millis(80))
+                .saturating_add(jitter)
+        } else if remaining < base {
+            remaining
+                .max(Duration::from_millis(80))
+                .saturating_add(jitter)
+                .min(base)
+        } else {
+            base
+        }
     }
 }
 
@@ -120,6 +151,21 @@ mod tests {
     }
 
     #[test]
+    fn deadlines_avoid_both_an_early_rescan_and_oversleep() {
+        let start = Instant::now();
+        let mut s = ScanSchedule::new(start);
+        let ms = Duration::from_millis;
+        for (remaining, lo, hi) in [
+            (1600, 1640, 1720),
+            (300, 340, 420),
+            (0, 120, 200),
+            (2300, 1000, 1000),
+        ] {
+            let delay = s.align_wake(ms(1000), Some(start + ms(remaining)), start);
+            assert!((ms(lo)..=ms(hi)).contains(&delay));
+        }
+    }
+    #[test]
     fn breaks_are_periodic_and_reset_on_resume() {
         let mut config = AppConfig::default().anti_detect;
         config.scan_interval_min_ms = 40;
@@ -137,6 +183,10 @@ mod tests {
         );
         assert_eq!(
             schedule.next_delay(&config, due),
+            Duration::from_millis(340)
+        );
+        assert_eq!(
+            schedule.align_wake(Duration::from_millis(340), Some(due), due),
             Duration::from_millis(340)
         );
         assert_eq!(schedule.next_delay(&config, due), Duration::from_millis(40));
