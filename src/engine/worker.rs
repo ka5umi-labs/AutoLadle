@@ -197,7 +197,7 @@ impl<F: Fn()> VisionDetector for Detector<'_, F> {
         }))
     }
 }
-/// Rewards may preempt a facility hold only when the account and event are enabled.
+/// Check for screens and enabled reward entries that interrupt ongoing HUD input.
 fn hud_interrupt(
     cfg: &AppConfig,
     visible: &mut impl FnMut(&'static str) -> Result<bool>,
@@ -235,6 +235,9 @@ fn hud_interrupt(
     }
     if visible("cat_feed_marker")? {
         return Ok(Some("进入猫咪喂食页"));
+    }
+    if cfg.features.auto_random_events && visible("ferret_treasure")? {
+        return Ok(Some("底部雪貂宝箱抢占"));
     }
     Ok(None)
 }
@@ -814,6 +817,7 @@ impl Worker {
             "offline_reward_marker",
             "offline_reward_entry",
             "jar_fairy_entry",
+            "ferret_treasure",
             "jar_reward_marker",
             "cat_feed_marker",
             "cat_play_marker",
@@ -1221,6 +1225,20 @@ mod tests {
         assert_eq!(p.misses, 0);
         Ok(())
     }
+    #[test]
+    fn ferret_interrupt_uses_only_the_random_events_switch() -> Result<()> {
+        let mut cfg = AppConfig::default();
+        cfg.privileges.ad_free_pass = false;
+        for (enabled, expected) in [(true, Some("底部雪貂宝箱抢占")), (false, None)] {
+            cfg.features.auto_random_events = enabled;
+            assert_eq!(
+                hud_interrupt(&cfg, &mut |id| Ok(id == "ferret_treasure"))?,
+                expected
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn facility_and_sales_yield_to_authorized_high_priority_entries() -> Result<()> {
         let mut c = AppConfig::default();

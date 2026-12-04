@@ -32,7 +32,10 @@ pub(crate) struct ClientTarget {
 impl ClientTarget {
     fn check(self, point: (u32, u32)) -> Result<()> {
         if !self.bounds.contains(point.0, point.1) {
-            return Err(fail("Pointer outside the verified action rectangle"));
+            return Err(fail(format_args!(
+                "Pointer outside the verified action rectangle: actual_client={point:?}, target_client=({}, {}), bounds={:?}",
+                self.x, self.y, self.bounds
+            )));
         }
         Ok(())
     }

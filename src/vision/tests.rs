@@ -264,6 +264,7 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
         "upgrade",
         "offline_reward_entry",
         "jar_fairy_entry",
+        "ferret_treasure",
         "collect_dishes",
         "daily_mission",
         "camera_mission",
@@ -357,6 +358,7 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
     ] {
         assert!(cache.requires_ad_free(id));
     }
+    assert!(!cache.requires_ad_free("ferret_treasure"));
     assert!(!cache.requires_ad_free("recipe_bubble"));
     fs::write(cfg.override_dir.join("other.png"), b"invalid")?;
     assert!(TemplateCache::load(&cfg).is_err());
@@ -1020,6 +1022,11 @@ fn masked_entities_keep_their_score_on_replaced_backgrounds() -> TestResult {
         "snail_entity",
         "snail_entity_body",
         "snail_entity_muffin_body",
+        "snail_entity_xmas_body",
+        "snail_entity_xmas_far",
+        "snail_entity_xmas_far_right",
+        "snail_entity_xmas_mid",
+        "snail_entity_xmas_mid_right",
         "butterfly_entity",
         "cat_play_entry",
         "cat_play_entry_small",

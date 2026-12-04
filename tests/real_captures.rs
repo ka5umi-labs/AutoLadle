@@ -121,6 +121,26 @@ const ROUND_FIFTEEN: &[(u8, &str)] = &[
     (COIN_RESULT, "client-1796309641847945900.png"),
     (AQUARIUM_SNAIL, "client-1796309730443012200.png"),
 ];
+const FERRET_FIRST: u8 = 90;
+const FERRET_SERVE_START: u8 = 91;
+const FERRET_SERVE_BOWL: u8 = 92;
+const FERRET_SERVE_END: u8 = 93;
+const FERRET_UPGRADE: u8 = 94;
+const ROUND_SIXTEEN: &[(u8, &str)] = &[
+    (FERRET_FIRST, "client-1796357774806698000.png"),
+    (FERRET_SERVE_START, "client-1796357782285493000.png"),
+    (FERRET_SERVE_BOWL, "client-1796357782379262200.png"),
+    (FERRET_SERVE_END, "client-1796357782463039900.png"),
+    (FERRET_UPGRADE, "client-1796357800015077300.png"),
+];
+const XMAS_FAR: u8 = 95;
+const XMAS_MID: u8 = 96;
+const XMAS_FAR_CORE: BoxPx = (269, 677, 291, 689);
+const XMAS_MID_CORE: BoxPx = (267, 766, 292, 781);
+const ROUND_SEVENTEEN: &[(u8, &str)] = &[
+    (XMAS_FAR, "client-1796363522469580800.png"),
+    (XMAS_MID, "client-1796363538783933800.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -146,6 +166,8 @@ fn filename(n: u8) -> String {
         .chain(ROUND_THIRTEEN)
         .chain(ROUND_FOURTEEN)
         .chain(ROUND_FIFTEEN)
+        .chain(ROUND_SIXTEEN)
+        .chain(ROUND_SEVENTEEN)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -187,6 +209,8 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         ROUND_THIRTEEN,
         ROUND_FOURTEEN,
         ROUND_FIFTEEN,
+        ROUND_SIXTEEN,
+        ROUND_SEVENTEEN,
     ] {
         let mut present = false;
         for (_, name) in session {
@@ -214,7 +238,8 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
                 SHUTTER_542..=WECHAT_AUTH => (542, 1010),
                 COIN_BOX | BARE_SHUTTER => (543, 1010),
                 XMAS_SNAIL..=BALLOON_HUD => (546, 1010),
-                NIGHT_FIRST..=AQUARIUM_SNAIL => (552, 1010),
+                NIGHT_FIRST..=FERRET_UPGRADE => (552, 1010),
+                XMAS_FAR | XMAS_MID => (560, 1010),
                 66..=77 => (541, 1010),
                 _ => (540, 1010),
             },
@@ -306,12 +331,14 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 62);
+    assert_eq!(annotated.len(), 63);
     Ok(())
 }
 
 // Half-open annotation; deliberately independent of manifest ROIs and click offsets.
 type BoxPx = (u32, u32, u32, u32);
+// Interior of the wooden face common to every pose, above the shelf.
+const FERRET_FACE: BoxPx = (230, 903, 324, 926);
 fn inside((l, t, r, b): BoxPx, x: u32, y: u32) -> bool {
     (l..r).contains(&x) && (t..b).contains(&y)
 }
@@ -386,6 +413,9 @@ const LABELS: &[Label] = &[
             UPGRADE_HUD,
             XMAS_SNAIL,
             BALLOON_HUD,
+            FERRET_UPGRADE,
+            XMAS_FAR,
+            XMAS_MID,
         ],
         (56, 802, 82, 837),
     ),
@@ -424,6 +454,13 @@ const LABELS: &[Label] = &[
             BALLOON_HUD,
             AQUARIUM_SNAIL,
             NIGHT_FIRST,
+            FERRET_FIRST,
+            FERRET_SERVE_START,
+            FERRET_SERVE_BOWL,
+            FERRET_SERVE_END,
+            FERRET_UPGRADE,
+            XMAS_FAR,
+            XMAS_MID,
         ],
         (10, 965, 510, 985),
     ),
@@ -452,6 +489,7 @@ const LABELS: &[Label] = &[
             HUD_542,
             XMAS_SNAIL,
             BALLOON_HUD,
+            FERRET_UPGRADE,
         ],
         (382, 820, 436, 883),
     ),
@@ -496,13 +534,19 @@ const LABELS: &[Label] = &[
             UPGRADE_HUD,
             BALLOON_HUD,
             AQUARIUM_SNAIL,
+            XMAS_FAR,
+            XMAS_MID,
         ],
         (11, 345, 70, 399),
     ),
     // Raw-client centers from the scene itself, not the left-rail icons. The
     // frog and snail have speech bubbles; the airborne yellow pair is above the snail.
     label("frog_entity", &[7, 52, 53, 54, 55], (255, 499, 268, 522)),
-    label("snail_entity", &[28, 67, XMAS_SNAIL], (252, 493, 272, 524)),
+    label(
+        "snail_entity",
+        &[28, 67, XMAS_SNAIL, XMAS_FAR, XMAS_MID],
+        (252, 493, 272, 524),
+    ),
     label(
         "butterfly_entity",
         &[28, NIGHT_FIRST, NIGHT_NEXT],
@@ -565,6 +609,17 @@ const LABELS: &[Label] = &[
         "jar_fairy_entry",
         &[3, 12, 46, 47, 48, 49, 50, 56],
         (256, 828, 331, 907),
+    ),
+    label(
+        "ferret_treasure",
+        &[
+            FERRET_FIRST,
+            FERRET_SERVE_START,
+            FERRET_SERVE_BOWL,
+            FERRET_SERVE_END,
+            FERRET_UPGRADE,
+        ],
+        (214, 850, 337, 932),
     ),
     label("jar_reward_marker", &[12, 56], (176, 596, 412, 650)),
     label("jar_claim_reward", &[12, 56], (226, 641, 362, 697)),
@@ -658,6 +713,8 @@ fn on_bubble(n: u8, x: u32, y: u32) -> bool {
 // Recognition still has to find a real price coin, even though dispatch targets slot one.
 fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
     let (first, pitch, height) = match n {
+        FERRET_FIRST..=FERRET_UPGRADE => (34, 64, 1010),
+        XMAS_FAR | XMAS_MID => (38, 63, 1010),
         NIGHT_FIRST | AQUARIUM_SNAIL => (30, 72, 1010),
         HUD_540..=50
         | FROG_EDGE..=60
@@ -670,12 +727,11 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
         1..=10 => (29, 62, 981),
         _ => (26, 62, 985),
     };
-    let occupied = if (FIRST_JAR_FLASH..=50).contains(&n) {
-        6
-    } else if matches!(n, NIGHT_FIRST | AQUARIUM_SNAIL) {
-        2
-    } else {
-        8
+    let occupied = match n {
+        FERRET_FIRST => 7,
+        FIRST_JAR_FLASH..=50 | FERRET_UPGRADE => 6,
+        NIGHT_FIRST | AQUARIUM_SNAIL | FERRET_SERVE_START..=FERRET_SERVE_END => 2,
+        _ => 8,
     };
     (0..occupied).any(|slot| x.abs_diff(first + pitch * slot) <= 10)
         && (height - 14..height - 3).contains(&y)
@@ -684,11 +740,28 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
 // Exact rectangles of the pictured controls, in the original uncropped client.
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
+        (FERRET_SERVE_START, "ferret_treasure") => (216, 850, 338, 932),
+        (FERRET_SERVE_BOWL, "ferret_treasure") => (217, 848, 340, 932),
+        (FERRET_SERVE_END, "ferret_treasure") => (213, 851, 337, 932),
+        (FERRET_UPGRADE, "ferret_treasure") => (217, 848, 339, 932),
+        (FERRET_FIRST, "collect_dishes") => (27, 992, 423, 1009),
+        (FERRET_SERVE_START..=FERRET_SERVE_END, "collect_dishes") => (26, 992, 106, 1009),
+        (FERRET_UPGRADE, "collect_dishes") => (25, 992, 363, 1009),
+        (XMAS_FAR, "collect_dishes") => (31, 991, 110, 1010),
+        (XMAS_MID, "collect_dishes") => (31, 991, 425, 1010),
+        (XMAS_FAR | XMAS_MID, "upgrade") => (58, 830, 84, 856),
+        (XMAS_FAR, "snail_entity") => (263, 655, 297, 691),
+        (XMAS_MID, "snail_entity") => (253, 733, 307, 783),
+        (FERRET_UPGRADE, "upgrade") => (60, 831, 83, 854),
+        (FERRET_UPGRADE, "recipe_book") => (409, 850, 464, 903),
         (NIGHT_FIRST | NIGHT_NEXT, "butterfly") => (23, 367, 59, 397),
         (NIGHT_FIRST, "butterfly_entity") => (281, 509, 298, 522),
         (NIGHT_NEXT, "butterfly_entity") => (262, 501, 278, 513),
         (NIGHT_FIRST | AQUARIUM_SNAIL, "collect_dishes") => (23, 993, 111, 1009),
-        (66 | 67 | XMAS_SNAIL..=BALLOON_HUD | AQUARIUM_SNAIL, "event_snail") => (20, 364, 66, 404),
+        (
+            66 | 67 | XMAS_SNAIL..=BALLOON_HUD | AQUARIUM_SNAIL | XMAS_FAR | XMAS_MID,
+            "event_snail",
+        ) => (20, 364, 66, 404),
         (BARE_SHUTTER, "camera_shutter") => (225, 775, 319, 867),
         (BARE_SHUTTER, "hot_air_balloon") => (119, 136, 192, 198),
         (BALLOON_HUD, "hot_air_balloon") => (230, 188, 313, 250),
@@ -930,6 +1003,7 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                         | "travel_entry"
                         | "recipe_book"
                         | "jar_fairy_entry"
+                        | "ferret_treasure"
                         | "achievement_tab"
                         | "offline_reward_entry"
                         | "claim_reward"
@@ -939,9 +1013,13 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                         | "mail_claim_all"
                 ) {
                     let bounds = match l.id {
+                        "event_snail" if n <= 28 => (33, 369, 53, 381),
+                        "event_snail" => (34, 388, 54, 401),
+                        "ferret_treasure" => FERRET_FACE,
                         "recipe_upgrade_btn" => recipe_core(n),
                         "jar_fairy_entry" if n >= FIRST_JAR_FLASH => (270, 883, 325, 918),
                         "jar_fairy_entry" => (266, 859, 317, 896),
+                        "recipe_book" if n == FERRET_UPGRADE => (416, 858, 450, 897),
                         "recipe_book" if matches!(n, XMAS_SNAIL | BALLOON_HUD) => {
                             (409, 858, 444, 897)
                         }
@@ -1631,8 +1709,7 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
         run.idle(start, 11_900)?;
         run.click(start, 11_901, id)?;
 
-        // Without a creature, the frog never authorizes a guess. The other two
-        // entries permit one HUD-validated fallback before yielding the scene.
+        // Only the butterfly permits one HUD-validated fallback.
         let mut blind = Flow::new(run.corpus);
         blind.c.features.auto_random_events = true;
         event.enable(&mut blind.c, true);
@@ -1640,15 +1717,10 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
         blind.click(start, 0, id)?;
         let (frame, cache) = blind.corpus.select(start)?;
         assert!(cache.detect(entity, frame).is_none());
-        if matches!(event, Event::Frog) {
+        if matches!(event, Event::Frog | Event::Snail) {
             blind.idle(start, 900)?;
         } else {
-            let y = if matches!(event, Event::Butterfly) {
-                45
-            } else {
-                48
-            };
-            let zone = percent_rect(frame, 46, y, 8, 6);
+            let zone = percent_rect(frame, 46, 45, 8, 6);
             let a = blind.action(start, 900)?;
             assert_eq!(
                 (a.id, a.kind, a.bounds),
@@ -1805,6 +1877,53 @@ fn rapid_sale_dispatches_only_inside_first_dish_even_for_a_far_right_price() -> 
     );
     assert!(right.refresh_gray());
     assert!(observe(&mut engine, &c, &right, cache, now + Duration::from_secs(2))?.is_none());
+    Ok(())
+}
+
+#[test]
+fn ferret_treasure_collects_directly_without_entitlement_at_all_scales() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    for &(n, _) in ROUND_SIXTEEN {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        for scale in SCALES {
+            let frame = scaled(original, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            let mut cfg = isolated();
+            cfg.privileges.ad_free_pass = false;
+            cfg.features.auto_collect_dishes = true;
+            let now = Instant::now();
+            for enabled in [true, false] {
+                cfg.features.auto_random_events = enabled;
+                let mut engine = AutomationEngine::new();
+                if enabled {
+                    let a = observe(&mut engine, &cfg, &frame, &corpus.cache, now)?.ok_or_else(
+                        || problem(format!("client{n} @ {scale}: missing treasure click")),
+                    )?;
+                    assert_eq!((a.id, a.kind), ("ferret_treasure", ActionKind::Click));
+                    let (x, y) = original_point(a.x, a.y, &frame, original);
+                    assert!(inside(FERRET_FACE, x, y), "client{n} @ {scale}: ({x},{y})");
+                }
+                // During the chest cooldown the next frame can sell immediately.
+                // A disabled chest must also let the sale run on the very first frame.
+                let next = observe(
+                    &mut engine,
+                    &cfg,
+                    &frame,
+                    &corpus.cache,
+                    now + Duration::from_millis(1),
+                )?;
+                assert_eq!(
+                    next.map(|a| a.id),
+                    Some("collect_dishes"),
+                    "client{n} @ {scale}"
+                );
+            }
+        }
+    }
     Ok(())
 }
 
@@ -3049,6 +3168,95 @@ fn wechat_auth_owns_the_frame_while_bottom_controls_still_match() -> Result<()> 
     Ok(())
 }
 
+// Earlier HUD / cat-play recording outside the general page-flow matrix.
+// Only its first three frames show the snail icon. None contains a scene snail.
+#[test]
+fn snail_detections_on_older_hud_and_cat_play_recording() -> Result<()> {
+    let dir = Path::new(ROOT).join("captures");
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    for (file, icon) in [
+        ("client-1796033158252984100.png", true),
+        ("client-1796033161577179200.png", true),
+        ("client-1796033164622445100.png", true),
+        ("client-1796033319754485400.png", false),
+        ("client-1796033322665184400.png", false),
+        ("client-1796033323723441200.png", false),
+        ("client-1796033324067272200.png", false),
+        ("client-1796033324298164700.png", false),
+        ("client-1796033324528874700.png", false),
+        ("client-1796033324742085300.png", false),
+        ("client-1796033324943171600.png", false),
+        ("client-1796033325142916900.png", false),
+        ("client-1796033325345126100.png", false),
+        ("client-1796033326778427000.png", false),
+        ("client-1796033327246122700.png", false),
+    ] {
+        let path = dir.join(file);
+        if !path.try_exists()? {
+            continue;
+        }
+        let img = image::open(path)?.into_rgba8();
+        let mut original = FrameBuffer {
+            width: img.width(),
+            height: img.height(),
+            rgba: img.into_raw(),
+            gray: Vec::new(),
+        };
+        assert!(original.refresh_gray());
+        assert_eq!(original.strip_wechat_chrome(), TOP);
+        for scale in SCALES {
+            let frame = scaled(&original, scale)?;
+            cache.prepare(frame.width, frame.height)?;
+            assert_eq!(
+                cache.detect("event_snail", &frame).is_some(),
+                icon,
+                "{file} @ {scale}"
+            );
+            assert!(
+                cache.detect("snail_entity", &frame).is_none(),
+                "{file} @ {scale}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn mirrored_christmas_snails_keep_the_click_on_the_body() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    for (n, core) in [(XMAS_FAR, XMAS_FAR_CORE), (XMAS_MID, XMAS_MID_CORE)] {
+        let Some(original) = corpus.frames.get(&n) else {
+            continue;
+        };
+        let mut right = fixture(original);
+        for row in right.rgba.chunks_exact_mut(original.width as usize * 4) {
+            row.as_chunks_mut::<4>().0.reverse();
+        }
+        for scale in SCALES {
+            let frame = scaled(&right, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            let action = corpus
+                .cache
+                .detect("snail_entity", &frame)
+                .and_then(|r| corpus.cache.action_rect("snail_entity", r))
+                .ok_or_else(|| problem(format!("missing mirrored snail {n} @ {scale}")))?;
+            for (x, y) in [
+                (action.x, action.y),
+                (action.x + action.width - 1, action.y + action.height - 1),
+            ] {
+                let (x, y) = original_point(x, y, &frame, original);
+                assert!(
+                    inside(core, original.width - 1 - x, y),
+                    "mirrored snail {n} @ {scale}: {action:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn seasonal_snails_land_on_body_and_claim_with_name_hidden_at_all_scales() -> Result<()> {
     let Some(mut corpus) = Corpus::open()? else {
@@ -3060,10 +3268,12 @@ fn seasonal_snails_land_on_body_and_claim_with_name_hidden_at_all_scales() -> Re
     cfg.privileges.ad_free_pass = true;
     for (entry, entity, reward, body, name_y) in [
         (2, 28, 29, (247, 504, 279, 529), 455),
-        (66, 67, 68, (257, 528, 289, 542), 469),
-        (66, XMAS_SNAIL, 68, (234, 676, 269, 691), 469),
+        (66, 67, 68, (257, 524, 289, 542), 469),
+        (66, XMAS_SNAIL, 68, (236, 672, 269, 690), 469),
+        (XMAS_FAR, XMAS_FAR, 68, XMAS_FAR_CORE, 469),
+        (XMAS_MID, XMAS_MID, 68, XMAS_MID_CORE, 469),
     ] {
-        if ![entry, entity, reward]
+        if ![entry, entity]
             .iter()
             .all(|n| corpus.frames.contains_key(n))
         {
@@ -3077,10 +3287,10 @@ fn seasonal_snails_land_on_body_and_claim_with_name_hidden_at_all_scales() -> Re
                 (entity, 900, "snail_entity"),
                 (reward, 1000, "claim_reward"),
             ] {
-                let original = corpus
-                    .frames
-                    .get(&n)
-                    .ok_or_else(|| problem("missing seasonal capture"))?;
+                let Some(original) = corpus.frames.get(&n) else {
+                    // The reward page belongs to an optional older recording.
+                    continue;
+                };
                 let mut source = fixture(original);
                 if n == reward {
                     // Replace the entire season-specific name with parchment. Only
@@ -3109,8 +3319,8 @@ fn seasonal_snails_land_on_body_and_claim_with_name_hidden_at_all_scales() -> Re
                 )?
                 .ok_or_else(|| problem(format!("{} @ {scale}: missing {id}", filename(n))))?;
                 assert_eq!((action.id, action.kind), (id, ActionKind::Click));
-                if n == entity || n == reward {
-                    let bounds = if n == entity {
+                if id != "event_snail" {
+                    let bounds = if id == "snail_entity" {
                         body
                     } else if n == 68 {
                         (204, 565, 338, 621)
@@ -3125,7 +3335,7 @@ fn seasonal_snails_land_on_body_and_claim_with_name_hidden_at_all_scales() -> Re
                             "client{n} @ {scale}: ({x},{y}) outside {bounds:?}"
                         );
                     }
-                    if n == entity {
+                    if id == "snail_entity" {
                         // Grass around both creatures is green. The body, shell,
                         // scarf and outline at this annotated location are warmer.
                         for y in r.y..r.y + r.height {

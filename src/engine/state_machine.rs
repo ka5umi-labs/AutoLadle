@@ -97,9 +97,10 @@ pub(super) const TRAVEL_PAGES: [&str; 3] = [
     "travel_select_marker",
     "travel_list_marker",
 ];
-const HUD: [&str; 17] = [
+const HUD: [&str; 18] = [
     OFFLINE_ENTRY,
     JAR_ENTRY,
+    "ferret_treasure",
     "hot_air_balloon",
     "camera_mission",
     "frog_prince",
@@ -141,6 +142,7 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
     let e = &c.random_events;
     let f = &c.features;
     match id {
+        "ferret_treasure" => f.auto_random_events,
         "hot_air_balloon" => f.auto_random_events && e.hot_air_balloon,
         "frog_prince" => f.auto_random_events && e.frog_prince,
         "butterfly" => f.auto_random_events && e.butterfly,
@@ -165,7 +167,7 @@ fn cooldown(c: &AppConfig, id: &str) -> Duration {
     Duration::from_millis(match id {
         "upgrade" => c.upgrade.cooldown_ms,
         "collect_dishes" => 400,
-        "hot_air_balloon" | "recipe_bubble" => 2000,
+        "ferret_treasure" | "hot_air_balloon" | "recipe_bubble" => 2000,
         _ => 10_000,
     })
 }
@@ -1254,9 +1256,8 @@ impl AutomationEngine {
             let hit = v.hit(entity)?;
             let target = if let Some(hit) = hit {
                 encloses(scene, hit.rect).then_some((entity, hit.rect))
-            } else if p.entry != "frog_prince" && p.scene_taps == 0 {
-                let y = if p.entry == "butterfly" { 45 } else { 48 };
-                let bounds = v.region(46, y, 8, 6);
+            } else if p.entry == "butterfly" && p.scene_taps == 0 {
+                let bounds = v.region(46, 45, 8, 6);
                 encloses(scene, bounds).then_some(("event_center", bounds))
             } else {
                 None
@@ -1274,8 +1275,8 @@ impl AutomationEngine {
             }
             if p.scene_taps == 0 && v.wait_until((p.last + CAMERA_PAN_SETTLE * 2).min(p.deadline()))
             {
-                // Give a settling camera one further observation window. Missing
-                // evidence, especially a missing frog, never authorizes a blind tap.
+                // The camera can stop before a snail at the map edge reaches the center.
+                // Give the detector one more observation window.
                 return Ok(None);
             }
             self.pending = None;
@@ -2154,24 +2155,23 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn sidebar_absence_uses_no_frog_guess_or_one_other_guess_then_independent_backoff() -> Result<()>
-    {
+    fn only_butterfly_can_guess_before_independent_sidebar_backoff() -> Result<()> {
         for entry in ["frog_prince", "butterfly", "event_snail"] {
             let mut r = Rig::default();
             r.grant();
             assert_eq!(r.action(0, &[entry])?.id, entry);
             assert_eq!(r.tick(899, &[entry])?, None);
             assert_eq!(r.tick(900, &[])?, None);
-            if entry == "frog_prince" {
+            if entry != "butterfly" {
                 assert_eq!(r.tick(901, &[entry, "upgrade"])?, None);
             } else {
                 // Rejected fallback input consumes neither budget nor time.
                 r.rejected(900, &[entry], "event_center");
                 let guess = r.action(901, &[entry])?;
                 assert_eq!(guess.id, "event_center");
-                assert_eq!(guess.bounds.y, if entry == "butterfly" { 418 } else { 446 });
+                assert_eq!(guess.bounds.y, 418);
             }
-            let failure_ms = if entry == "frog_prince" { 1800 } else { 1801 };
+            let failure_ms = if entry == "butterfly" { 1801 } else { 1800 };
             assert_eq!(r.tick(failure_ms - 1, &[entry])?, None);
             r.rejected(failure_ms, &[entry, "collect_dishes"], "collect_dishes");
             assert!(r.engine.pending.is_none());
@@ -2812,6 +2812,32 @@ mod tests {
         assert_eq!(r.action(2000, &scene)?.kind, ActionKind::RapidTap);
         assert_eq!(r.tick(9999, &[OFFLINE_ENTRY])?, None);
         assert_eq!(r.action(10000, &scene)?.id, OFFLINE_ENTRY);
+        Ok(())
+    }
+
+    #[test]
+    fn ferret_treasure_clicks_once_without_follow_up_and_yields_to_modals() -> Result<()> {
+        let mut r = Rig::default();
+        r.c.privileges.ad_free_pass = false;
+        r.c.features.auto_collect_dishes = true;
+        r.c.features.auto_upgrade = true;
+        r.c.features.auto_random_events = true;
+        let hud = ["ferret_treasure", "collect_dishes", "upgrade"];
+        let action = r.action(0, &hud)?;
+        assert_eq!(
+            (action.id, action.kind),
+            ("ferret_treasure", ActionKind::Click)
+        );
+        assert!(r.engine.pending.is_none());
+        assert_eq!(r.action(1, &hud)?.id, "collect_dishes");
+        assert_eq!(r.tick(1999, &["ferret_treasure"])?, None);
+        assert_eq!(r.action(2000, &hud)?.id, "ferret_treasure");
+        assert_eq!(
+            r.action(4000, &["ferret_treasure", "coin_box_marker"])?.id,
+            "coin_box_marker"
+        );
+        r.c.features.auto_random_events = false;
+        assert_eq!(r.action(6000, &hud)?.id, "collect_dishes");
         Ok(())
     }
 

@@ -84,8 +84,10 @@ id = "event_snail"
 file = "event_snail.png"
 variants = ["event_snail_muffin.png"]
 threshold = 0.89
-click_bottom_box = { width = 10, height = 5 }
-click_offset_y = -9
+# Shift into the shell to clear the tapered lower-left edge at every scale.
+click_bottom_box = { width = 16, height = 10 }
+click_offset_x = 3
+click_offset_y = -4
 requires_ad_free = true
 roi = { anchor = "TopLeft", x = 0.0191570881, y = 0.2935483871, width = 0.1226053640, height = 0.1634408602 }
 min_saturation = 0.16
@@ -334,13 +336,15 @@ roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.
 # client28.png raw (x,y,w,h): context=(244,474,36,55), body=(244,503,36,26).
 # 气泡与身体用于定位；无气泡时匹配身体变体，两者仅点底部身体内部。
 [[templates]]
+# Xmas far/mid: raw (262,672,36,19) / (257,753,46,30) on the 560px client.
+# Masks exclude the lawn; _right mirrors the creature around the same click axis.
 id = "snail_entity"
 file = "snail_entity.png"
-variants = ["snail_entity_body.png", "snail_entity_muffin_body.png", "snail_entity_xmas_body.png"]
+variants = ["snail_entity_body.png", "snail_entity_muffin_body.png", "snail_entity_xmas_body.png", "snail_entity_xmas_far.png", "snail_entity_xmas_far_right.png", "snail_entity_xmas_mid.png", "snail_entity_xmas_mid_right.png"]
 threshold = 0.90
 requires_ad_free = true
-click_bottom_box = { width = 12, height = 5 }
-click_offset_y = -2
+click_bottom_box = { width = 16, height = 10 }
+click_offset_y = -3
 roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.66 }
 
 # client28.png: raw client (x,y,w,h) = 244,430,15,11; canvas y = 375.
@@ -414,6 +418,19 @@ roi = { anchor = "BottomCenter", x = 0.037, y = 0.0774, width = 0.105, height = 
 click_bottom_box = { width = 10, height = 8 }
 click_offset_x = 11
 click_offset_y = -10
+
+# client-1796357782285493000.png, raw client (318,899,16,18): right inner rim
+# of the front panel, below the animated coins. Click inward on the wooden face.
+[[templates]]
+id = "ferret_treasure"
+file = "ferret_treasure.png"
+source_scale = 1.02688172
+threshold = 0.94
+requires_ad_free = false
+roi = { anchor = "BottomCenter", x = 0.095, y = 0.086, width = 0.072, height = 0.043 }
+click_bottom_box = { width = 12, height = 8 }
+click_offset_x = -47
+click_offset_y = -2
 
 # 6112 邀请好友标题 (193,176,153,41)，保持头像与分享按钮在裁片外。
 [[templates]]

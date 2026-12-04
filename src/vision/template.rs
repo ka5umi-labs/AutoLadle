@@ -36,6 +36,7 @@ const REQUIRED: &[&str] = &[
     "upgrade",
     "offline_reward_entry",
     "jar_fairy_entry",
+    "ferret_treasure",
     "collect_dishes",
     "daily_mission",
     "camera_mission",

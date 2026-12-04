@@ -21,8 +21,63 @@ struct Catalog {
 struct Entry {
     id: String,
     roi: Roi,
+    file: String,
+    #[serde(default)]
+    variants: Vec<String>,
+    click_bottom_box: Option<ClickBox>,
+    #[serde(default)]
+    click_offset_y: i32,
+    #[serde(default)]
+    click_offset_x: i32,
     #[serde(default)]
     requires_ad_free: bool,
+}
+
+#[derive(Deserialize)]
+struct ClickBox {
+    width: u32,
+    height: u32,
+}
+
+#[test]
+fn snail_action_boxes_fit_inside_every_stock_silhouette() -> Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/templates");
+    let catalog: Catalog = toml::from_str(&fs::read_to_string(dir.join("manifest.toml"))?)?;
+    for entry in catalog
+        .templates
+        .iter()
+        .filter(|e| matches!(e.id.as_str(), "event_snail" | "snail_entity"))
+    {
+        let b = entry
+            .click_bottom_box
+            .as_ref()
+            .ok_or_else(|| AppError::Config(format!("missing body box for {}", entry.id)))?;
+        assert!(b.width >= 14 && b.height >= 10);
+        for file in std::iter::once(&entry.file).chain(&entry.variants) {
+            let art = image::open(dir.join(file))?.into_rgba8();
+            let (w, h) = art.dimensions();
+            assert!(
+                b.width <= w && b.height <= h && art.pixels().any(|p| p[3] == 0),
+                "{file}"
+            );
+            let x = ((w - b.width) / 2)
+                .checked_add_signed(entry.click_offset_x)
+                .ok_or_else(|| AppError::Config(file.clone()))?;
+            let y = (h - b.height)
+                .checked_add_signed(entry.click_offset_y)
+                .ok_or_else(|| AppError::Config(file.clone()))?;
+            for yy in y..y + b.height {
+                for xx in x..x + b.width {
+                    assert_eq!(
+                        art.get_pixel_checked(xx, yy).map(|p| p[3]),
+                        Some(255),
+                        "{file} at ({xx},{yy})"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -38,10 +93,11 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
     cache.validate_complete()?;
     assert_eq!(
         catalog.templates.len(),
-        62,
-        "stock manifest must ship all 62 IDs"
+        63,
+        "stock manifest must ship all 63 IDs"
     );
     assert!(!cache.requires_ad_free("coin_box_title"));
+    assert!(!cache.requires_ad_free("ferret_treasure"));
     for id in [
         "offline_reward_entry",
         "jar_fairy_entry",
@@ -52,7 +108,14 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
             "{id} must require ad-free entitlement"
         );
     }
-    for (width, height) in [(521, 926), (522, 930), (535, 953), (540, 955)] {
+    for (width, height) in [
+        (521, 926),
+        (522, 930),
+        (535, 953),
+        (540, 955),
+        (552, 955),
+        (560, 955),
+    ] {
         for permille in [800, 1000, 1025, 1200, 1250] {
             let (w, h) = (
                 (width * permille + 500) / 1000,
@@ -80,13 +143,20 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
                     assert!(r.x >= w * 13 / 100 && r.x + r.width <= w * 87 / 100);
                     assert!(r.y >= h * 15 / 100 && r.y + r.height <= h * 83 / 100);
                 }
-                if item.id == "jar_fairy_entry" {
-                    assert!(item.requires_ad_free, "stock entry must declare the gate");
+                if matches!(item.id.as_str(), "jar_fairy_entry" | "ferret_treasure") {
+                    assert_eq!(item.requires_ad_free, item.id == "jar_fairy_entry");
                     assert!(matches!(item.roi.anchor, Anchor::BottomCenter));
                     let r = item
                         .roi
                         .project(catalog.base_width, catalog.base_height, w, h)
-                        .ok_or_else(|| AppError::Config("empty jar search area".into()))?;
+                        .ok_or_else(|| {
+                            AppError::Config(format!("empty {} search area", item.id))
+                        })?;
+                    if item.id == "ferret_treasure" {
+                        assert!(r.contains(w * 59 / 100, h * 89 / 100));
+                        assert!(r.width < w / 12 && r.height < h / 20);
+                        assert!(r.y >= h * 86 / 100 && r.y + r.height < h * 92 / 100);
+                    }
                     // Keep the garden decorations and lower shelf prices outside the search.
                     assert!(r.x > w * 3 / 8 && r.x + r.width < w * 7 / 10);
                     assert!(r.y > h * 3 / 4 && r.y + r.height < h * 95 / 100);
