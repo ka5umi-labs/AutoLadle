@@ -299,6 +299,7 @@ dependencies = [
  "image",
  "rand",
  "serde",
+ "serde_json",
  "slint",
  "slint-build",
  "tempfile",

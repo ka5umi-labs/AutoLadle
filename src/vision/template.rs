@@ -325,7 +325,80 @@ fn decode(path: &Path) -> Result<Artwork> {
     Ok(Artwork { gray, alpha })
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct TemplateDiagnostic {
+    pub id: String,
+    pub threshold: f64,
+    pub roi: Rect,
+    pub matched: bool,
+    pub matched_score: Option<f64>,
+    pub matched_rect: Option<Rect>,
+    pub action_rect: Option<Rect>,
+    pub best_raw_score: Option<f64>,
+    pub best_raw_rect: Option<Rect>,
+    pub passed_threshold: Option<bool>,
+    pub passed_red_dot: Option<bool>,
+    pub passed_color_filter: Option<bool>,
+    pub passed_saturation: Option<bool>,
+}
 impl TemplateCache {
+    pub fn threshold(&self, id: &str) -> Option<f64> {
+        self.entries.get(id).map(|e| e.spec.threshold)
+    }
+    pub fn diagnose_frame(&self, frame: &FrameBuffer) -> Vec<TemplateDiagnostic> {
+        use super::matcher::Gates;
+        if !frame.valid() || self.size != Some((frame.width, frame.height)) {
+            return vec![];
+        }
+        let mut result = vec![];
+        for (id, e) in &self.entries {
+            let Some(roi) = e.region else { continue };
+            if e.variants.is_empty() {
+                continue;
+            }
+            let hit = self.detect_scored(id, frame);
+            let action_rect = hit.and_then(|(r, _)| self.action_rect(id, r));
+            let mut raw = None;
+            if hit.is_none() {
+                for p in &e.variants {
+                    if let Some((r, score)) =
+                        p.pattern
+                            .best_raw(frame, roi, raw.map_or(0.35, |(_, s, _)| s))
+                        && raw.is_none_or(|(_, prev, _)| score > prev)
+                    {
+                        let flags = p.pattern.gate_results(
+                            frame,
+                            r,
+                            Gates {
+                                threshold: e.spec.threshold,
+                                min_sat: e.spec.min_saturation,
+                                dot: e.spec.red_dot.map(|d| d.scaled(p.scale)),
+                                filter: e.spec.color_filter,
+                            },
+                        );
+                        raw = Some((r, score, flags));
+                    }
+                }
+            }
+            result.push(TemplateDiagnostic {
+                id: id.clone(),
+                threshold: e.spec.threshold,
+                roi,
+                matched: hit.is_some(),
+                matched_score: hit.map(|(_, s)| s),
+                matched_rect: hit.map(|(r, _)| r),
+                action_rect,
+                best_raw_score: raw.map(|(_, s, _)| s),
+                best_raw_rect: raw.map(|(r, _, _)| r),
+                passed_threshold: raw.map(|(_, s, _)| s >= e.spec.threshold),
+                passed_red_dot: raw.map(|(_, _, f)| f.0),
+                passed_color_filter: raw.map(|(_, _, f)| f.1),
+                passed_saturation: raw.map(|(_, _, f)| f.2),
+            });
+        }
+        result
+    }
+
     pub fn load(config: &Templates) -> Result<Self> {
         let manifest: Manifest = toml::from_str(&fs::read_to_string(&config.manifest_path)?)?;
         let (bw, bh) = (manifest.base_width, manifest.base_height);

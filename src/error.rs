@@ -22,6 +22,8 @@ pub enum AppError {
     Toml(#[from] toml::de::Error),
     #[error("配置序列化失败：{0}")]
     Serialize(#[from] toml::ser::Error),
+    #[error("JSON 格式错误：{0}")]
+    Json(#[from] serde_json::Error),
     #[error("图像处理失败：{0}")]
     Image(#[from] image::ImageError),
 }

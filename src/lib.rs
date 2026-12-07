@@ -1,5 +1,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used)]
 pub mod config;
+pub mod diagnostics;
 pub mod engine;
 pub mod error;
 pub mod logging;

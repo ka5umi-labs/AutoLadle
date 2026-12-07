@@ -21,6 +21,26 @@ export global AppState {
     in-out property <string> active-hotkey-exit: "F9";
     in-out property <string> active-hotkey-capture: "F10";
 
+    in-out property <string> active-hotkey-mark: "F11";
+    in-out property <bool> active-blackbox-enabled;
+    in-out property <bool> recording;
+    in-out property <int> recording-frames;
+    in-out property <string> recording-elapsed-text;
+    in-out property <string> last-diagnostic-path;
+    callback dump-blackbox();
+    callback toggle-recording();
+    callback open-diagnostics-dir();
+    in-out property <string> draft-hotkey-mark;
+    in-out property <bool> draft-flight-recorder-enabled;
+    in-out property <string> draft-ring-buffer-frames;
+    in-out property <string> draft-stall-scan-threshold;
+    in-out property <string> draft-auto-dump-cooldown-secs;
+    in-out property <string> draft-output-dir;
+    in-out property <string> draft-max-disk-mb;
+    in-out property <string> draft-recording-fps;
+    in-out property <string> draft-recording-max-secs;
+    in-out property <bool> draft-recording-export-mp4;
+
     // Window & run telemetry
     in-out property <string> window-line-1: "等待窗口信息…";
     in-out property <string> window-line-2: "";

@@ -373,6 +373,46 @@ impl Console {
                             state.set_templates_total(i32::try_from(total).unwrap_or(0));
                         }
                     }
+                    Ok(Event::BlackboxDumped(dir)) => {
+                        if let Some(win) = self.upgrade_window() {
+                            win.global::<AppState<'_>>()
+                                .set_last_diagnostic_path(dir.to_string_lossy().as_ref().into());
+                        }
+                        self.notify(false, format!("黑匣子已保存到 {}", dir.display()));
+                    }
+                    Ok(Event::RecordingState {
+                        active,
+                        frames,
+                        elapsed_secs,
+                    }) => {
+                        if let Some(win) = self.upgrade_window() {
+                            let state = win.global::<AppState<'_>>();
+                            state.set_recording(active);
+                            state.set_recording_frames(i32::try_from(frames).unwrap_or(i32::MAX));
+                            state.set_recording_elapsed_text(
+                                format!("{:02}:{:02}", elapsed_secs / 60, elapsed_secs % 60).into(),
+                            );
+                        }
+                    }
+                    Ok(Event::RecordingFinished {
+                        dir,
+                        frames,
+                        video,
+                        warning,
+                    }) => {
+                        if let Some(win) = self.upgrade_window() {
+                            win.global::<AppState<'_>>()
+                                .set_last_diagnostic_path(dir.to_string_lossy().as_ref().into());
+                        }
+                        self.notify(
+                            warning.is_some(),
+                            format!(
+                                "录制已保存（{frames} 帧） {} {}",
+                                video.as_ref().unwrap_or(&dir).display(),
+                                warning.unwrap_or_default()
+                            ),
+                        );
+                    }
                     Ok(Event::Captured(path)) => {
                         self.notify(false, format!("已保存客户区截图：{}", path.display()));
                         self.samples.captured(path);
@@ -597,6 +637,35 @@ fn wire_callbacks(window: &AppWindow, console: &Rc<RefCell<Console>>) {
 
     {
         let app = Rc::clone(console);
+        state.on_dump_blackbox(move || {
+            let _ran = with_console_mut(&app, "dump_blackbox", |guard| {
+                let _sent = guard.send(Command::DumpBlackbox);
+            });
+        });
+    }
+    {
+        let app = Rc::clone(console);
+        state.on_toggle_recording(move || {
+            let _ran = with_console_mut(&app, "toggle_recording", |guard| {
+                let _sent = guard.send(Command::ToggleRecording);
+            });
+        });
+    }
+    {
+        let app = Rc::clone(console);
+        state.on_open_diagnostics_dir(move || {
+            let _ran = with_console_mut(&app, "open_diagnostics_dir", |guard| {
+                let dir = &guard.active.diagnostics.output_dir;
+                if let Err(e) =
+                    std::fs::create_dir_all(dir).and_then(|()| samples::open_directory(dir))
+                {
+                    guard.notify(true, format!("无法打开诊断目录：{e}"));
+                }
+            });
+        });
+    }
+    {
+        let app = Rc::clone(console);
         state.on_open_template_dir(move || {
             let _ran = with_console_mut(&app, "open_template_dir", Console::open_template_dir);
         });
@@ -814,6 +883,18 @@ mod tests {
             custom.window.class_filter = Some("Chrome_WidgetWin_1".into());
             custom.hotkeys.toggle_pause = "Ctrl+F8".into();
             custom.hotkeys.safe_exit = "Alt+F9".into();
+            custom.hotkeys.mark_incident = "Alt+F11".into();
+            custom.diagnostics = crate::config::Diagnostics {
+                flight_recorder_enabled: false,
+                recording_export_mp4: false,
+                output_dir: "debug-test".into(),
+                ring_buffer_frames: 12,
+                stall_scan_threshold: 0,
+                auto_dump_cooldown_secs: 7,
+                max_disk_mb: 64,
+                recording_fps: 8,
+                recording_max_secs: 80,
+            };
             custom.hotkeys.quick_capture = "Shift+F10".into();
             custom.templates.manifest_path = PathBuf::from("custom/manifest.toml");
             custom.templates.override_dir = PathBuf::from("custom/overrides");
@@ -823,6 +904,90 @@ mod tests {
             let untouched =
                 binding::read_draft_from_ui(&state, &custom, binding::SliderTouches::default())?;
             assert_eq!(untouched, custom);
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "ring_buffer_frames",
+                i32::MAX
+            ));
+            assert_eq!(state.get_draft_ring_buffer_frames().as_str(), "60");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "ring_buffer_frames",
+                i32::MIN
+            ));
+            assert_eq!(state.get_draft_ring_buffer_frames().as_str(), "4");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "stall_scan_threshold",
+                i32::MAX
+            ));
+            assert_eq!(state.get_draft_stall_scan_threshold().as_str(), "600");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "stall_scan_threshold",
+                i32::MIN
+            ));
+            assert_eq!(state.get_draft_stall_scan_threshold().as_str(), "0");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "auto_dump_cooldown_secs",
+                i32::MAX
+            ));
+            assert_eq!(state.get_draft_auto_dump_cooldown_secs().as_str(), "3600");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "auto_dump_cooldown_secs",
+                i32::MIN
+            ));
+            assert_eq!(state.get_draft_auto_dump_cooldown_secs().as_str(), "1");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "max_disk_mb",
+                i32::MAX
+            ));
+            assert_eq!(state.get_draft_max_disk_mb().as_str(), "16384");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "max_disk_mb",
+                i32::MIN
+            ));
+            assert_eq!(state.get_draft_max_disk_mb().as_str(), "32");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "recording_fps",
+                i32::MAX
+            ));
+            assert_eq!(state.get_draft_recording_fps().as_str(), "15");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "recording_fps",
+                i32::MIN
+            ));
+            assert_eq!(state.get_draft_recording_fps().as_str(), "1");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "recording_max_secs",
+                i32::MAX
+            ));
+            assert_eq!(state.get_draft_recording_max_secs().as_str(), "3600");
+            assert!(binding::apply_nudge(
+                &state,
+                &custom,
+                "recording_max_secs",
+                i32::MIN
+            ));
+            assert_eq!(state.get_draft_recording_max_secs().as_str(), "10");
 
             // When user explicitly touches sliders and lands back on the clamped boundary (250ms / 18%),
             // the touched values MUST take effect instead of silently reverting to 100ms / 0.184.

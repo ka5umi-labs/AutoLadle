@@ -92,6 +92,8 @@ pub(super) fn push_active_summary(state: &AppState<'_>, active: &AppConfig) {
     }));
     state.set_active_travel_max_cats(active.tasks.travel_max_cats.to_string().into());
     state.set_active_travel_enabled(active.features.auto_daily_tasks && active.tasks.travel_agency);
+    state.set_active_blackbox_enabled(active.diagnostics.flight_recorder_enabled);
+    state.set_active_hotkey_mark(active.hotkeys.mark_incident.as_str().into());
     state.set_active_hotkey_toggle(SharedString::from(active.hotkeys.toggle_pause.as_str()));
     state.set_active_hotkey_exit(SharedString::from(active.hotkeys.safe_exit.as_str()));
     state.set_active_hotkey_capture(SharedString::from(active.hotkeys.quick_capture.as_str()));
@@ -158,6 +160,18 @@ pub(super) fn push_draft_to_ui(state: &AppState<'_>, cfg: &AppConfig) {
     state.set_draft_window_target_w(SharedString::from(w.target_client_width.to_string()));
     state.set_draft_window_target_h(SharedString::from(w.target_client_height.to_string()));
 
+    state.set_draft_hotkey_mark(cfg.hotkeys.mark_incident.as_str().into());
+    state.set_draft_flight_recorder_enabled(cfg.diagnostics.flight_recorder_enabled);
+    state.set_draft_ring_buffer_frames(cfg.diagnostics.ring_buffer_frames.to_string().into());
+    state.set_draft_stall_scan_threshold(cfg.diagnostics.stall_scan_threshold.to_string().into());
+    state.set_draft_auto_dump_cooldown_secs(
+        cfg.diagnostics.auto_dump_cooldown_secs.to_string().into(),
+    );
+    state.set_draft_output_dir(cfg.diagnostics.output_dir.to_string_lossy().as_ref().into());
+    state.set_draft_max_disk_mb(cfg.diagnostics.max_disk_mb.to_string().into());
+    state.set_draft_recording_fps(cfg.diagnostics.recording_fps.to_string().into());
+    state.set_draft_recording_max_secs(cfg.diagnostics.recording_max_secs.to_string().into());
+    state.set_draft_recording_export_mp4(cfg.diagnostics.recording_export_mp4);
     let h = &cfg.hotkeys;
     state.set_draft_hotkey_toggle(SharedString::from(h.toggle_pause.as_str()));
     state.set_draft_hotkey_exit(SharedString::from(h.safe_exit.as_str()));
@@ -265,6 +279,28 @@ pub(super) fn read_draft_from_ui(
     cfg.window.target_client_height =
         parse_u32_field("目标高度", state.get_draft_window_target_h().as_str())?;
 
+    cfg.hotkeys.mark_incident = state.get_draft_hotkey_mark().into();
+    cfg.diagnostics.flight_recorder_enabled = state.get_draft_flight_recorder_enabled();
+    cfg.diagnostics.ring_buffer_frames =
+        parse_u32_field("缓冲帧数", state.get_draft_ring_buffer_frames().as_str())?;
+    cfg.diagnostics.stall_scan_threshold = parse_u32_field(
+        "停滞扫描次数（0 关闭）",
+        state.get_draft_stall_scan_threshold().as_str(),
+    )?;
+    cfg.diagnostics.auto_dump_cooldown_secs = parse_u64_field(
+        "自动导出冷却（秒）",
+        state.get_draft_auto_dump_cooldown_secs().as_str(),
+    )?;
+    cfg.diagnostics.output_dir = PathBuf::from(state.get_draft_output_dir().as_str());
+    cfg.diagnostics.max_disk_mb =
+        parse_u64_field("磁盘配额（MiB）", state.get_draft_max_disk_mb().as_str())?;
+    cfg.diagnostics.recording_fps =
+        parse_u32_field("补采帧率（FPS）", state.get_draft_recording_fps().as_str())?;
+    cfg.diagnostics.recording_max_secs = parse_u64_field(
+        "最长录制时间（秒）",
+        state.get_draft_recording_max_secs().as_str(),
+    )?;
+    cfg.diagnostics.recording_export_mp4 = state.get_draft_recording_export_mp4();
     cfg.hotkeys.toggle_pause = state.get_draft_hotkey_toggle().into();
     cfg.hotkeys.safe_exit = state.get_draft_hotkey_exit().into();
     cfg.hotkeys.quick_capture = state.get_draft_hotkey_capture().into();
@@ -287,6 +323,73 @@ fn commit_nudge(current: &str, next: String, set: impl FnOnce(SharedString)) -> 
 pub(super) fn apply_nudge(state: &AppState<'_>, base: &AppConfig, field: &str, delta: i32) -> bool {
     let delta = i64::from(delta);
     match field {
+        "ring_buffer_frames" => {
+            let cur = state.get_draft_ring_buffer_frames();
+            let val = nudge_u32(
+                cur.as_str(),
+                base.diagnostics.ring_buffer_frames,
+                delta,
+                4,
+                60,
+            );
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_ring_buffer_frames(s);
+            })
+        }
+        "stall_scan_threshold" => {
+            let cur = state.get_draft_stall_scan_threshold();
+            let val = nudge_u32(
+                cur.as_str(),
+                base.diagnostics.stall_scan_threshold,
+                delta,
+                0,
+                600,
+            );
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_stall_scan_threshold(s);
+            })
+        }
+        "auto_dump_cooldown_secs" => {
+            let cur = state.get_draft_auto_dump_cooldown_secs();
+            let val = nudge_u64(
+                cur.as_str(),
+                base.diagnostics.auto_dump_cooldown_secs,
+                delta,
+                1,
+                3600,
+            );
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_auto_dump_cooldown_secs(s);
+            })
+        }
+        "max_disk_mb" => {
+            let cur = state.get_draft_max_disk_mb();
+            let val = nudge_u64(cur.as_str(), base.diagnostics.max_disk_mb, delta, 32, 16384);
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_max_disk_mb(s);
+            })
+        }
+        "recording_fps" => {
+            let cur = state.get_draft_recording_fps();
+            let val = nudge_u32(cur.as_str(), base.diagnostics.recording_fps, delta, 1, 15);
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_recording_fps(s);
+            })
+        }
+        "recording_max_secs" => {
+            let cur = state.get_draft_recording_max_secs();
+            let val = nudge_u64(
+                cur.as_str(),
+                base.diagnostics.recording_max_secs,
+                delta,
+                10,
+                3600,
+            );
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_recording_max_secs(s);
+            })
+        }
+
         "upgrade_cooldown_ms" => {
             let cur = state.get_draft_upgrade_cooldown_ms();
             let val = nudge_u64(cur.as_str(), base.upgrade.cooldown_ms, delta, 100, 600_000);

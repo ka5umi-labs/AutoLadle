@@ -7,6 +7,10 @@ use super::{
 };
 use crate::{
     config::{AppConfig, Hotkeys},
+    diagnostics::{
+        ActionTrace, DetectionTrace, DiagnosticsRuntime, DiagnosticsWriter, FramePhase,
+        FrameTelemetry, OcrTrace, ReceiptTrace, WriterEvent,
+    },
     error::{AppError, Result},
     platform::{
         capture::FrameCapturer,
@@ -41,6 +45,9 @@ pub enum Command {
     Exit,
     Refresh,
     Capture,
+    DumpBlackbox,
+    ToggleRecording,
+    SetRecording(bool),
     ReloadTemplates,
     Configure(Box<AppConfig>),
 }
@@ -56,14 +63,33 @@ impl Command {
 pub enum Event {
     Running(bool),
     Window(String),
-    Stats { scans: u64, actions: u64 },
-    Log { warning: bool, text: String },
+    Stats {
+        scans: u64,
+        actions: u64,
+    },
+    Log {
+        warning: bool,
+        text: String,
+    },
     Templates(Vec<String>),
     Captured(PathBuf),
+    BlackboxDumped(PathBuf),
+    RecordingState {
+        active: bool,
+        frames: u64,
+        elapsed_secs: u64,
+    },
+    RecordingFinished {
+        dir: PathBuf,
+        frames: u64,
+        video: Option<PathBuf>,
+        warning: Option<String>,
+    },
     Exited,
 }
 #[derive(Debug, Default)]
 struct Signals {
+    stopped: AtomicBool,
     cancel: AtomicBool,
     pending: AtomicUsize,
 }
@@ -104,12 +130,47 @@ impl Runtime {
             signals: Arc::default(),
         };
         let worker_control = control.clone();
+        let wake = Arc::new(wake);
+        let notify = Arc::clone(&wake);
+        let completed = Output {
+            tx: ev.clone(),
+            wake: move || notify(),
+        };
+        let writer = DiagnosticsWriter::new(move |event| match event {
+            WriterEvent::Warning(w) => completed.warn(w),
+            WriterEvent::Dumped(p) => {
+                tracing::info!("黑匣子已导出：{}", p.display());
+                completed.emit(Event::BlackboxDumped(p));
+            }
+            WriterEvent::Finished {
+                dir,
+                frames,
+                video,
+                warning,
+            } => {
+                if let Some(w) = &warning {
+                    tracing::warn!("{w}");
+                }
+                tracing::info!("录制完成：{} ({frames} 帧)", dir.display());
+                completed.emit(Event::RecordingFinished {
+                    dir,
+                    frames,
+                    video,
+                    warning,
+                });
+            }
+        })?;
         let thread = thread::Builder::new()
             .name("ladle-engine".into())
             .spawn(move || {
-                let output = Output { tx: ev, wake };
-                let mut worker = Worker::new(config, &output);
+                let output = Output {
+                    tx: ev,
+                    wake: move || wake(),
+                };
+                let mut worker = Worker::new(config, &output, writer);
                 worker.run(&rx, &worker_control, &output);
+                worker_control.signals.stopped.store(true, SeqCst);
+                drop(worker);
                 output.emit(Event::Exited);
             })?;
         Ok(Self {
@@ -128,7 +189,8 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         if let Some(handle) = self.thread.take() {
-            if !handle.is_finished()
+            if !self.control.signals.stopped.load(SeqCst)
+                && !handle.is_finished()
                 && let Err(e) = self.send(Command::Exit)
             {
                 tracing::warn!("关闭引擎：{e}");
@@ -149,6 +211,16 @@ impl<F: Fn()> Output<F> {
             (self.wake)();
         } else {
             tracing::warn!("界面事件接收端已断开");
+        }
+    }
+    fn record_progress(&self, diag: &DiagnosticsRuntime) {
+        let (active, frames, elapsed_secs) = diag.state();
+        if active {
+            self.emit(Event::RecordingState {
+                active,
+                frames,
+                elapsed_secs,
+            });
         }
     }
     fn info(&self, text: String) {
@@ -172,6 +244,7 @@ impl<F: Fn()> Output<F> {
 }
 
 struct Detector<'a, F> {
+    trace: Option<&'a mut FrameTelemetry>,
     ocr: &'a mut CachedText<WindowsOcr>,
     output: &'a Output<F>,
     cache: &'a TemplateCache,
@@ -183,28 +256,47 @@ impl<F: Fn()> VisionDetector for Detector<'_, F> {
         frame: &FrameBuffer,
         roi: crate::vision::roi::Rect,
     ) -> Result<Option<String>> {
-        self.ocr.read(frame, roi)
+        let result = self.ocr.read(frame, roi);
+        if let Some(t) = self.trace.as_deref_mut() {
+            t.ocr_reads.push(OcrTrace {
+                roi,
+                text: result.as_ref().ok().cloned().flatten(),
+            });
+        }
+        result
     }
     fn notice(&mut self, message: &str) {
+        if let Some(t) = self.trace.as_deref_mut() {
+            t.notices.push(message.into());
+        }
         self.output.info(message.to_owned());
     }
     fn count(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<usize> {
         if self.cancel.load(SeqCst) {
             return Err(AppError::Platform("扫描已被控制命令中断".into()));
         }
-        Ok(self.cache.count(id, frame))
+        let count = self.cache.count(id, frame);
+        if let Some(t) = self.trace.as_deref_mut() {
+            t.detections.push(DetectionTrace {
+                id: id.into(),
+                matched: count > 0,
+                count: Some(count),
+                threshold: self.cache.threshold(id),
+                score: None,
+                hit_rect: None,
+                action_rect: None,
+            });
+        }
+        Ok(count)
     }
     fn detect(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
         if self.cancel.load(SeqCst) {
             return Err(AppError::Platform("扫描已被控制命令中断".into()));
         }
-        let Some(hit) = self.cache.detect(id, frame) else {
+        let Some((_, action)) = scored(self.cache, frame, id, self.trace.as_deref_mut()) else {
             return Ok(None);
         };
-        let rect = self
-            .cache
-            .action_rect(id, hit)
-            .ok_or_else(|| AppError::Config(format!("{id}: 点击偏移超出游戏画布")))?;
+        let rect = action.ok_or_else(|| AppError::Config(format!("{id}: 点击偏移超出游戏画布")))?;
         Ok(Some(Detection {
             rect,
             requires_ad_free: self.cache.requires_ad_free(id),
@@ -334,19 +426,46 @@ impl UpgradeProbe {
     }
 }
 
+fn scored(
+    cache: &TemplateCache,
+    frame: &FrameBuffer,
+    id: &str,
+    trace: Option<&mut FrameTelemetry>,
+) -> Option<(crate::vision::roi::Rect, Option<crate::vision::roi::Rect>)> {
+    let hit = cache.detect_scored(id, frame);
+    let action = hit.and_then(|(r, _)| cache.action_rect(id, r));
+    if let Some(t) = trace {
+        t.detections.push(DetectionTrace {
+            id: id.into(),
+            matched: hit.is_some(),
+            score: hit.map(|(_, s)| s),
+            threshold: cache.threshold(id),
+            hit_rect: hit.map(|(r, _)| r),
+            action_rect: action,
+            count: None,
+        });
+    }
+    hit.map(|(r, _)| (r, action))
+}
 fn checked_match(
     cache: &TemplateCache,
     frame: &FrameBuffer,
     id: &str,
     cancel: &AtomicBool,
+    trace: Option<&mut FrameTelemetry>,
 ) -> Result<bool> {
     if cancel.load(SeqCst) {
         return Err(AppError::Input("视觉复查因控制命令取消".into()));
     }
-    Ok(cache.detect(id, frame).is_some())
+    if trace.is_none() {
+        return Ok(cache.detect(id, frame).is_some());
+    }
+    Ok(scored(cache, frame, id, trace).is_some())
 }
 
 struct Input<'a, F> {
+    diag: &'a mut DiagnosticsRuntime,
+    limit: bool,
     capturer: &'a mut FrameCapturer,
     cache: &'a mut TemplateCache,
     rescan: bool,
@@ -356,6 +475,18 @@ struct Input<'a, F> {
     output: &'a Output<F>,
 }
 
+fn receipt_trace(diag: &mut DiagnosticsRuntime, r: InputReceipt, taps: u32, outcome: &str) {
+    if let Some(t) = diag.trace() {
+        t.receipt = Some(ReceiptTrace {
+            client_x: Some(r.client_x),
+            client_y: Some(r.client_y),
+            hold_ms: Some(r.hold_ms),
+            taps: Some(taps),
+            outcome: outcome.into(),
+            error: None,
+        });
+    }
+}
 fn delivered(action: Action, receipt: InputReceipt, tap: u8, total: u8) -> String {
     format!(
         "系统已提交 id={} type={:?} tap={tap}/{total} client=({}, {}) hold_ms={}",
@@ -397,8 +528,17 @@ impl<F: Fn()> Input<'_, F> {
                     }
                     Err(e) => return Err(e),
                 };
+                self.diag
+                    .probe(&cfg.diagnostics, FramePhase::HoldProbe, frame, top);
+                self.output.record_progress(self.diag);
                 reason = probe.on_frame(cfg, top, frame, action.bounds, |id| {
-                    checked_match(self.cache, frame, id, &self.signals.cancel)
+                    checked_match(
+                        self.cache,
+                        frame,
+                        id,
+                        &self.signals.cancel,
+                        self.diag.trace(),
+                    )
                 })?;
                 Ok(reason.is_none())
             },
@@ -411,6 +551,8 @@ impl<F: Fn()> Input<'_, F> {
             "{} release_reason={why}",
             delivered(action, receipt, 1, 1)
         ));
+        receipt_trace(self.diag, receipt, 1, why);
+        self.limit = end == HoldEnd::Limit;
         self.rescan = end == HoldEnd::Probe;
         Ok(())
     }
@@ -433,6 +575,9 @@ impl<F: Fn()> Input<'_, F> {
                     }
                     Err(e) => return Err(e),
                 };
+                self.diag
+                    .probe(&cfg.diagnostics, FramePhase::SaleProbe, frame, top);
+                self.output.record_progress(self.diag);
                 if top != self.chrome_top_px
                     || frame.width != self.window.client_width
                     || frame.height.checked_add(top) != Some(self.window.client_height)
@@ -441,7 +586,13 @@ impl<F: Fn()> Input<'_, F> {
                     return Ok(false);
                 }
                 if let Some(stop) = sale_stop_reason(cfg, |id| {
-                    checked_match(self.cache, frame, id, &self.signals.cancel)
+                    checked_match(
+                        self.cache,
+                        frame,
+                        id,
+                        &self.signals.cancel,
+                        self.diag.trace(),
+                    )
                 })? {
                     reason = stop;
                     return Ok(false);
@@ -460,6 +611,7 @@ impl<F: Fn()> Input<'_, F> {
             RapidEnd::Probe => reason,
         };
         let last = receipt.last;
+        receipt_trace(self.diag, last, receipt.taps, stop);
         self.output.info(format!(
             "系统已提交 id=collect_dishes type=RapidTap taps={} client=({}, {}) last_hold_ms={} stop_reason={stop}",
             receipt.taps, last.client_x, last.client_y, last.hold_ms
@@ -524,22 +676,41 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
             };
             if i > 0 {
                 let (top, frame) = self.capturer.capture_game(self.window)?;
+                self.diag
+                    .probe(&c.diagnostics, FramePhase::BurstRecheck, frame, top);
                 if top != self.chrome_top_px
                     || frame.width != self.window.client_width
                     || frame.height.checked_add(top) != Some(self.window.client_height)
                     || hud_interrupt(c, &mut |id| {
-                        checked_match(self.cache, frame, id, &self.signals.cancel)
+                        checked_match(
+                            self.cache,
+                            frame,
+                            id,
+                            &self.signals.cancel,
+                            self.diag.trace(),
+                        )
                     })?
                     .is_some()
-                    || !self
-                        .cache
-                        .detect(action.id, frame)
-                        .and_then(|r| self.cache.action_rect(action.id, r))
+                    || !scored(self.cache, frame, action.id, self.diag.trace())
+                        .and_then(|(_, r)| r)
                         .is_some_and(|r| r.contains(x, y))
                 {
+                    if let Some(t) = self.diag.trace() {
+                        t.notices.push("连点复查未通过，结束本批输入".into());
+                    }
                     self.rescan = true;
                     return Ok(());
                 }
+            }
+            if let Some(t) = self.diag.trace() {
+                t.action = Some(ActionTrace {
+                    id: action.id.into(),
+                    kind: format!("{:?}", action.kind),
+                    x,
+                    y,
+                    bounds: action.bounds,
+                    hold_ms: action.hold_ms,
+                });
             }
             let client_y = client_y(self.chrome_top_px, y, self.window.client_height)
                 .map_err(|e| context(e, x, y))?;
@@ -580,14 +751,24 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                     self.window,
                     || {
                         let (top, frame) = self.capturer.capture_game(self.window)?;
+                        self.diag
+                            .probe(&c.diagnostics, FramePhase::DragProbe, frame, top);
+                        self.output.record_progress(self.diag);
                         if top != self.chrome_top_px
                             || frame.width != self.window.client_width
                             || frame.height.checked_add(top) != Some(self.window.client_height)
                         {
                             return Ok(false);
                         }
-                        let visible =
-                            |id| checked_match(self.cache, frame, id, &self.signals.cancel);
+                        let mut visible = |id| {
+                            checked_match(
+                                self.cache,
+                                frame,
+                                id,
+                                &self.signals.cancel,
+                                self.diag.trace(),
+                            )
+                        };
                         Ok(!visible("cat_feed_marker")? && visible("cat_play_drag_marker")?)
                     },
                 )?;
@@ -595,6 +776,7 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                     "{} release_reason={end:?}",
                     delivered(action, receipt, 1, 1)
                 ));
+                receipt_trace(self.diag, receipt, 1, &format!("{end:?}"));
                 self.rescan = true;
                 return Ok(());
             }
@@ -622,6 +804,7 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
             .map_err(|e| context(e, x, y))?;
             // Emit once per delivered down/up pair. Earlier taps in an interrupted burst
             // remain visible; no success event is manufactured for the failed tap.
+            receipt_trace(self.diag, receipt, 1, "submitted");
             self.output.info(delivered(action, receipt, tap, n));
         }
         Ok(())
@@ -655,6 +838,7 @@ pub fn save_capture(frame: &FrameBuffer, path: &Path) -> Result<()> {
 }
 
 struct Worker {
+    diag: DiagnosticsRuntime,
     ocr: CachedText<WindowsOcr>,
     config: AppConfig,
     cache: Option<TemplateCache>,
@@ -666,6 +850,7 @@ struct Worker {
     last_window: Option<(isize, u32, u32, u32, u32, bool, bool)>,
     running: bool,
     last_chrome: Option<u32>,
+    last_recording_state: (bool, u64, u64),
 }
 fn hotkeys(keys: &Hotkeys, control: &Controller) -> Result<HotkeyThread> {
     let sender = control.clone();
@@ -673,6 +858,7 @@ fn hotkeys(keys: &Hotkeys, control: &Controller) -> Result<HotkeyThread> {
         let cmd = match key {
             HotkeyAction::Toggle => Command::Toggle,
             HotkeyAction::Capture => Command::Capture,
+            HotkeyAction::MarkIncident => Command::DumpBlackbox,
             HotkeyAction::Exit => Command::Exit,
         };
         if let Err(e) = sender.send(cmd) {
@@ -681,9 +867,10 @@ fn hotkeys(keys: &Hotkeys, control: &Controller) -> Result<HotkeyThread> {
     })
 }
 impl Worker {
-    fn new(mut config: AppConfig, out: &Output<impl Fn()>) -> Self {
+    fn new(mut config: AppConfig, out: &Output<impl Fn()>, writer: DiagnosticsWriter) -> Self {
         config.enforce_privileges();
         let mut worker = Self {
+            diag: DiagnosticsRuntime::new(writer),
             ocr: CachedText::new(WindowsOcr::try_chinese),
             config,
             cache: None,
@@ -695,6 +882,7 @@ impl Worker {
             last_window: None,
             running: false,
             last_chrome: None,
+            last_recording_state: (false, 0, 0),
         };
         worker.reload(out);
         worker
@@ -702,6 +890,7 @@ impl Worker {
     fn reload(&mut self, out: &Output<impl Fn()>) {
         self.cache = None;
         self.engine = AutomationEngine::default();
+        self.diag.flight.reset_idle();
         match TemplateCache::load(&self.config.templates) {
             Ok(cache) => {
                 out.emit(Event::Templates(cache.statuses()));
@@ -716,6 +905,7 @@ impl Worker {
     fn set_running(&mut self, value: bool, out: &Output<impl Fn()>) {
         self.running = value;
         self.engine.reset_context();
+        self.diag.flight.reset_idle();
         self.schedule.reset(Instant::now());
         out.emit(Event::Running(value));
         let state = if value {
@@ -734,6 +924,7 @@ impl Worker {
             Ok(w) => w,
             Err(e) => {
                 self.engine.reset_context();
+                self.diag.flight.reset_idle();
                 self.last_chrome = None;
                 if self.last_window.take().is_some() || force {
                     out.window(format!("未锁定窗口：{e}"));
@@ -752,6 +943,7 @@ impl Worker {
         );
         if self.last_window.is_some_and(|prev| prev != key) {
             self.engine.reset_context();
+            self.diag.flight.reset_idle();
             self.last_chrome = None;
         }
         if force || self.last_window != Some(key) {
@@ -772,6 +964,7 @@ impl Worker {
                     "后台"
                 }
             ));
+            self.diag.window = format!("{} · {} · PID {}", w.title, w.process_name, w.pid);
             self.last_window = Some(key);
         }
         Ok(w)
@@ -803,12 +996,21 @@ impl Worker {
         let (chrome_top_px, frame) = self.capturer.capture_game(&w)?;
         if self.last_chrome != Some(chrome_top_px) {
             self.engine.reset_context();
+            self.diag.flight.reset_idle();
             self.last_chrome = Some(chrome_top_px);
             out.info(format!(
                 "游戏画布 {} × {}；chrome_top_px = {chrome_top_px}",
                 frame.width, frame.height
             ));
         }
+        self.diag.pending = self.diag.begin(
+            &cfg.diagnostics,
+            FramePhase::Scan,
+            self.scans + 1,
+            frame,
+            chrome_top_px,
+            || self.engine.debug_summary(),
+        );
         cache.prepare(frame.width, frame.height)?;
         // No negative inference from a missing mandatory reward detector.
         for id in [
@@ -846,6 +1048,7 @@ impl Worker {
             cfg,
             frame,
             &mut Detector {
+                trace: self.diag.trace(),
                 ocr: &mut self.ocr,
                 output: out,
                 cache,
@@ -856,9 +1059,24 @@ impl Worker {
         );
         self.ocr.finish_frame();
         let planned = planned?;
+        let stall = planned.is_none()
+            && self
+                .diag
+                .flight
+                .idle_scan(cfg.diagnostics.stall_scan_threshold);
+        if stall && let Some(t) = self.diag.trace() {
+            t.notices.push(format!(
+                "连续 {} 次扫描无动作",
+                cfg.diagnostics.stall_scan_threshold
+            ));
+        }
+        let mut limit = false;
+        let mut finish_result = Ok(());
         let mut rescan = false;
         if let Some(plan) = planned {
             let mut input = Input {
+                diag: &mut self.diag,
+                limit: false,
                 window: &w,
                 signals,
                 chrome_top_px,
@@ -868,15 +1086,80 @@ impl Worker {
                 rescan: false,
             };
             let result = input.execute(plan.action(), cfg);
-            self.engine.finish(plan, result)?;
+            limit = input.limit;
             rescan = input.rescan;
-            self.actions += 1;
+            let finished = self.engine.finish(plan, result);
+            if finished.is_ok() {
+                self.actions += 1;
+                self.diag.flight.reset_idle();
+            }
+            finish_result = finished.map(|_| ());
+        }
+        let mut notices = self.engine.take_diagnostic_notices();
+        if let Some(t) = self.diag.trace() {
+            notices.extend(
+                t.notices
+                    .iter()
+                    .filter(|n| n.contains("未命中领取按钮") || n.contains("归属"))
+                    .cloned(),
+            );
+            for n in &notices {
+                if !t.notices.contains(n) {
+                    t.notices.push(n.clone());
+                }
+            }
+        }
+        if finish_result.is_ok() {
+            self.diag.flush(&cfg.diagnostics);
+        }
+        for n in notices {
+            let category = if n.contains("45 秒") {
+                "sidebar-backoff"
+            } else if n.contains("重试上限") {
+                "close-limit"
+            } else if n.contains("暗色遮罩") {
+                "backdrop"
+            } else if n.contains("上下文") {
+                "reward-conflict"
+            } else if n.contains("归属") {
+                "reward-context"
+            } else {
+                "state-warning"
+            };
+            self.diag.dump(&cfg.diagnostics, category, &n);
+        }
+        if limit {
+            self.diag
+                .dump(&cfg.diagnostics, "hold-limit", "长按达到 45 秒安全上限");
+        }
+        finish_result?;
+        if stall {
+            self.diag.dump(&cfg.diagnostics, "stall", "连续扫描无动作");
         }
         out.emit(Event::Stats {
             scans: self.scans,
             actions: self.actions,
         });
         Ok(rescan)
+    }
+    fn record_state(&mut self, out: &Output<impl Fn()>) {
+        let summary = self.diag.state();
+        if self.last_recording_state == summary {
+            return;
+        }
+        self.last_recording_state = summary;
+        let (active, frames, elapsed_secs) = summary;
+        out.emit(Event::RecordingState {
+            active,
+            frames,
+            elapsed_secs,
+        });
+    }
+    fn record(&mut self, on: bool, out: &Output<impl Fn()>) {
+        if let Err(e) = self.diag.set_recording(on, &self.config.diagnostics) {
+            out.warn(e.to_string());
+        }
+        self.record_state(out);
     }
     fn capture(&mut self, out: &Output<impl Fn()>) -> Result<()> {
         let w = self.window(out, false)?;
@@ -903,8 +1186,14 @@ impl Worker {
                 tracing::info!(scans = self.scans, actions = self.actions, "引擎心跳");
                 heartbeat = Instant::now();
             }
-            let message = if self.running {
-                rx.recv_timeout(due.saturating_duration_since(Instant::now()))
+            let wake = self
+                .diag
+                .wake_at()
+                .into_iter()
+                .chain(self.running.then_some(due))
+                .min();
+            let message = if let Some(wake) = wake {
+                rx.recv_timeout(wake.saturating_duration_since(Instant::now()))
             } else {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
@@ -914,12 +1203,62 @@ impl Worker {
                     break;
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    if self.diag.expired() {
+                        self.record(false, out);
+                    }
+                    if !self.running || Instant::now() < due {
+                        if self.diag.active() {
+                            self.diag.advance_tick();
+                            if let Ok(w) = self.window(out, false)
+                                && !w.minimized
+                                && let Ok((top, frame)) = self.capturer.capture_game(&w)
+                            {
+                                let cfg = &self.config.diagnostics;
+                                self.diag.pending = self.diag.begin(
+                                    cfg,
+                                    FramePhase::RecorderTick,
+                                    self.scans,
+                                    frame,
+                                    top,
+                                    || self.engine.debug_summary(),
+                                );
+                                self.diag.flush(cfg);
+                            }
+                            self.record_state(out);
+                        }
+                        continue;
+                    }
                     // Arm first, then inspect pending interrupts. A concurrent producer must
                     // either be counted here or set cancel after this store (no lost stop).
                     control.signals.cancel.store(false, SeqCst);
                     if control.signals.pending.load(SeqCst) == 0 {
                         let now = Instant::now();
-                        let delay = match self.scan(&control.signals, out) {
+                        let scan = self.scan(&control.signals, out);
+                        if let Err(e) = &scan {
+                            let cfg = &self.config.diagnostics;
+                            if let Some(t) = self.diag.trace() {
+                                t.notices.push(e.to_string());
+                                if matches!(e, AppError::Input(_)) {
+                                    t.receipt = Some(ReceiptTrace {
+                                        outcome: "error".into(),
+                                        error: Some(e.to_string()),
+                                        ..Default::default()
+                                    });
+                                }
+                            }
+                            self.diag.flush(cfg);
+                            let category = match e {
+                                AppError::Input(_) => Some("input"),
+                                AppError::Platform(_) => Some("platform"),
+                                AppError::Config(_) => Some("config"),
+                                _ => None,
+                            };
+                            if let Some(category) = category {
+                                self.diag.dump(cfg, category, &e.to_string());
+                            }
+                        }
+                        self.record_state(out);
+                        let delay = match scan {
                             Ok(true) => {
                                 failures = 0;
                                 Duration::ZERO
@@ -963,6 +1302,23 @@ impl Worker {
                     }
                     match cmd {
                         Command::Exit => break,
+                        Command::SetRecording(on) => {
+                            self.record(on, out);
+                            continue;
+                        }
+                        Command::ToggleRecording => {
+                            self.record(!self.diag.active(), out);
+                            continue;
+                        }
+                        Command::DumpBlackbox => {
+                            if !self
+                                .diag
+                                .dump(&self.config.diagnostics, "manual", "手动标记")
+                            {
+                                out.warn("无法导出黑匣子，请检查开关、缓冲帧或写入队列".into());
+                            }
+                            continue;
+                        }
                         Command::Toggle => self.set_running(!self.running, out),
                         Command::Pause => self.set_running(false, out),
                         Command::Resume => self.set_running(true, out),
@@ -979,6 +1335,8 @@ impl Worker {
                         Command::ReloadTemplates => self.reload(out),
                         Command::Configure(mut c) => {
                             if let Err(e) = c.validate() {
+                                self.diag
+                                    .dump(&self.config.diagnostics, "config", &e.to_string());
                                 self.set_running(false, out);
                                 out.warn(format!("拒绝配置并暂停：{e}"));
                             } else {
@@ -987,6 +1345,7 @@ impl Worker {
                                     drop(binding.take());
                                     binding = bind(&c.hotkeys);
                                 }
+                                self.diag.flight = Default::default();
                                 self.config = *c;
                                 self.reload(out);
                                 self.last_window = None;
@@ -1000,6 +1359,7 @@ impl Worker {
                 }
             }
         }
+        self.record(false, out);
         tracing::info!(scans = self.scans, actions = self.actions, "引擎已退出");
     }
 }
@@ -1114,7 +1474,7 @@ mod tests {
                 c.privileges.ad_free_pass = pass;
                 c.features.auto_random_events = master;
                 c.random_events.jar_fairy = jar;
-                let lookup = |id| checked_match(&cache, &f, id, &flag);
+                let lookup = |id| checked_match(&cache, &f, id, &flag, None);
                 let expected = (pass && master && jar).then_some("底部福罐入口抢占");
                 assert_eq!(
                     p.on_frame(&c, 55, &f, hold, lookup)?,
@@ -1158,7 +1518,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut tick = |f: &FrameBuffer| {
             probe.on_frame(&cfg, 55, f, held, |key| {
-                checked_match(&cache, f, key, &cancel)
+                checked_match(&cache, f, key, &cancel, None)
             })
         };
         assert!(tick(&active)?.is_none());

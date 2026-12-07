@@ -471,6 +471,53 @@ impl Pattern {
             luma
         }
     }
+    /// Offline exhaustive search. Coarse peak pruning would conceal near misses.
+    pub(super) fn best_raw(
+        &self,
+        frame: &FrameBuffer,
+        roi: Rect,
+        floor: f64,
+    ) -> Option<(Rect, f64)> {
+        let (width, height) = self.full.dimensions();
+        let xmax = roi.x + roi.width.checked_sub(width)?;
+        let ymax = roi.y + roi.height.checked_sub(height)?;
+        let pitch = frame.width as usize;
+        let mut best = None;
+        let mut limit = floor;
+        for y in roi.y..=ymax {
+            for x in roi.x..=xmax {
+                let score = self.exact(&frame.gray[y as usize * pitch + x as usize..], pitch);
+                if score >= limit && best.is_none_or(|(_, s)| score > s) {
+                    limit = score;
+                    best = Some((
+                        Rect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                        score,
+                    ));
+                    if score >= 1. {
+                        return best;
+                    }
+                }
+            }
+        }
+        best
+    }
+    pub(super) fn gate_results(
+        &self,
+        frame: &FrameBuffer,
+        rect: Rect,
+        gates: Gates,
+    ) -> (bool, bool, bool) {
+        (
+            gates.dot.is_none_or(|d| d.passes(frame, rect)),
+            gates.filter.is_none_or(|f| f.passes(frame, rect)),
+            gates.min_sat == 0. || saturated(frame, rect, gates.min_sat, self.foreground.as_ref()),
+        )
+    }
     pub(super) fn search(
         &self,
         frame: &FrameBuffer,

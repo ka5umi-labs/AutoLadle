@@ -282,6 +282,7 @@ struct View<'a, D: ?Sized> {
     now: Instant,
     chrome_known: bool,
     wake_at: Cell<Option<Instant>>,
+    invalid_target: Cell<Option<&'static str>>,
     // Observations survive input rejection, unlike counters for submitted actions.
     previous_notice: Option<EpisodeNotice>,
     current_notice: Option<EpisodeNotice>,
@@ -467,6 +468,7 @@ impl PlannedAction {
                 p.last = Some(at);
             }
             if p.closes == 3 && previous_panel.is_none_or(|old| old.id != p.id || old.closes < 3) {
+                engine.diagnostic_notices.push("关闭重试上限".into());
                 tracing::warn!(panel = p.id, "已达关闭重试上限；同一弹窗持续可见时不再输入");
             }
         }
@@ -529,6 +531,7 @@ struct TravelSession {
 
 #[derive(Debug, Default)]
 pub struct AutomationEngine {
+    diagnostic_notices: Vec<String>,
     travel_session: TravelSession,
     next_wake_at: Option<Instant>,
     outstanding: Option<u64>,
@@ -543,6 +546,17 @@ pub struct AutomationEngine {
     warned: HashSet<&'static str>,
 }
 impl AutomationEngine {
+    pub fn debug_summary(&self) -> String {
+        format!(
+            "panel={:?} follow_up={:?} cooldowns={}",
+            self.panel.map(|p| (p.id, p.actions)),
+            self.pending.map(|p| (p.entry, p.scene_taps)),
+            self.history.len() + self.sidebar_reopen_at.len()
+        )
+    }
+    pub fn take_diagnostic_notices(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.diagnostic_notices)
+    }
     pub fn new() -> Self {
         Self::default()
     }
@@ -613,12 +627,14 @@ impl AutomationEngine {
         now: Instant,
         chrome_known: bool,
     ) -> Result<Option<PlannedAction>> {
+        self.diagnostic_notices.clear();
         if self.outstanding.is_some() {
             return Err(AppError::Input("前一动作尚未完成，不能重复规划".into()));
         }
         self.next_wake_at = None;
         let mut v = View {
             wake_at: Cell::new(None),
+            invalid_target: Cell::new(None),
             c: config,
             frame,
             detector,
@@ -636,6 +652,10 @@ impl AutomationEngine {
         let previous_panel = self.panel;
         let previous_pending = self.pending;
         let decision = self.decide(&mut v);
+        if let Some(id) = v.invalid_target.get() {
+            self.diagnostic_notices
+                .push(format!("{id} 目标超出游戏画布，取消输入"));
+        }
         // A discovered overlay or expired follow-up invalidates the old scene even
         // if sending input fails. Only a still-current follow-up may be retried.
         let retry_pending = previous_pending.filter(|old| {
@@ -644,6 +664,7 @@ impl AutomationEngine {
         });
         if let Some((entry, reopen_at)) = v.sidebar_failure {
             self.sidebar_reopen_at.insert(entry, reopen_at);
+            self.diagnostic_notices.push("入口退避 45 秒".into());
             tracing::info!(entry, "边栏定位未出现对应奖励弹窗，该入口退避 45 秒");
         }
         let action = match decision {
@@ -729,6 +750,8 @@ impl AutomationEngine {
     fn gate(&mut self, c: &AppConfig, id: &'static str, requires: bool) -> bool {
         if requires && !c.privileges.ad_free_pass {
             if self.warned.insert(id) {
+                self.diagnostic_notices
+                    .push(format!("{id} 未启用免广告特权，已屏蔽"));
                 tracing::warn!(id, "未启用免广告特权，已屏蔽该入口或奖励");
             }
             false
@@ -768,6 +791,7 @@ impl AutomationEngine {
                 .checked_add(bounds.height)
                 .is_none_or(|b| b > v.frame.height)
         {
+            v.invalid_target.set(Some(id));
             tracing::warn!(id, ?bounds, "目标超出游戏画布，取消输入");
             return None;
         }
@@ -830,6 +854,8 @@ impl AutomationEngine {
                 if !p.warned_backdrop {
                     tracing::warn!(panel, "未确认暗色遮罩或落点，取消关闭；不会点击底层场景");
                     p.warned_backdrop = true;
+                    self.diagnostic_notices
+                        .push("未确认暗色遮罩，取消关闭".into());
                 }
                 return None;
             };
@@ -1009,6 +1035,8 @@ impl AutomationEngine {
             self.pending = None;
             let Some(close) = v.hit("ad_close")? else {
                 if self.warned.insert("ad_close") {
+                    self.diagnostic_notices
+                        .push("旧版广告标识无安全关闭按钮".into());
                     tracing::warn!("旧版广告标识无安全关闭按钮；停止本帧输入");
                 }
                 return Ok(None);
@@ -1035,6 +1063,8 @@ impl AutomationEngine {
                 }
                 if owner.is_some() {
                     if self.warned.insert("ambiguous_reward") {
+                        self.diagnostic_notices
+                            .push("多个奖励上下文同时命中".into());
                         tracing::warn!(marker, "多个奖励上下文同时命中，停止本帧输入");
                     }
                     return Ok(None);

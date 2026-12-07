@@ -70,12 +70,24 @@ target_client_width = 720
 target_client_height = 1280
 
 [hotkeys]
-# 可用 F1..F12，并可加 Ctrl、Alt、Shift；三个绑定不得重复。
+# 可用 F1..F12，并可加 Ctrl、Alt、Shift；四个绑定不得重复。
 toggle_pause = "F8"
 safe_exit = "F9"
 quick_capture = "F10"
+mark_incident = "F11"
 
 [templates]
 manifest_path = "assets/templates/manifest.toml"
 override_dir = "assets/templates_override"
 calibration_enabled = true
+
+[diagnostics]
+flight_recorder_enabled = true
+ring_buffer_frames = 20
+stall_scan_threshold = 20
+auto_dump_cooldown_secs = 15
+output_dir = "diagnostics"
+max_disk_mb = 512
+recording_fps = 4
+recording_max_secs = 300
+recording_export_mp4 = true

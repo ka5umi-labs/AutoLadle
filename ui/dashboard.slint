@@ -43,6 +43,17 @@ component EngineControlCard inherits SurfaceCard {
         }
     }
 
+    HorizontalLayout {
+        spacing: 8px; alignment: start;
+        ActionButton { label: "导出黑匣子"; shortcut: AppState.active-hotkey-mark; enabled: AppState.active-blackbox-enabled && !AppState.disconnected && !AppState.exiting; clicked => { AppState.dump-blackbox(); } }
+        ActionButton { label: AppState.recording ? "停止录制" : "开始录制"; enabled: !AppState.disconnected && !AppState.exiting; clicked => { AppState.toggle-recording(); } }
+        ActionButton { label: "诊断目录"; clicked => { AppState.open-diagnostics-dir(); } }
+    }
+    HorizontalLayout {
+        spacing: 6px; alignment: start;
+        StatusPill { text: AppState.active-blackbox-enabled ? "黑匣子已启用" : "黑匣子已关闭"; }
+        if AppState.recording: StatusPill { text: "录制中 · " + AppState.recording-elapsed-text + " · " + AppState.recording-frames + " 帧"; tone: "warn"; }
+    }
     // Active policy chips
     HorizontalLayout {
         spacing: 6px;
@@ -141,7 +152,7 @@ component LockedWindowCard inherits SurfaceCard {
     Text {
         text: "全局快捷键：" + AppState.active-hotkey-toggle + " 启停  ·  "
             + AppState.active-hotkey-exit + " 安全退出  ·  "
-            + AppState.active-hotkey-capture + " 截图";
+            + AppState.active-hotkey-capture + " 截图  ·  " + AppState.active-hotkey-mark + " 黑匣子";
         font-size: 11.5px;
         color: Theme.text-muted;
         wrap: word-wrap;

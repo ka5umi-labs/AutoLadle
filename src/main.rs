@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![deny(clippy::unwrap_used, clippy::expect_used)]
+mod diagnose;
 use autoladle::{
     config::AppConfig,
     error::{AppError, Result},
@@ -17,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-const HELP: &str = "AutoLadle · 猫咪和汤\n  autoladle [gui]\n  autoladle inspect\n  autoladle capture [--out <png>]\n  autoladle run [--config <toml>]\n  autoladle validate [--config <toml>]\n默认读取应用根目录的 config.toml；若未创建则使用内置默认值。";
+const HELP: &str = "AutoLadle · 猫咪和汤\n  autoladle [gui]\n  autoladle inspect\n  autoladle capture [--out <png>]\n  autoladle run [--config <toml>] [--record]\n  autoladle diagnose <path> [--config <toml>] [--top <N>] [--json]\n  autoladle validate [--config <toml>]\n默认读取应用根目录的 config.toml；若未创建则使用内置默认值。";
 fn executable_dirs(exe: &Path) -> impl Iterator<Item = &Path> {
     exe.ancestors().skip(1).take(3)
 }
@@ -51,7 +52,7 @@ fn config(path: &Path, explicit: bool) -> Result<AppConfig> {
     }
 }
 #[cfg(windows)]
-fn run_headless(config: AppConfig) -> Result<()> {
+fn run_headless(config: AppConfig, record: bool) -> Result<()> {
     let runtime = Runtime::start(config, || {})?;
     let ctrl = runtime.controller();
     ctrlc::set_handler(move || {
@@ -60,6 +61,9 @@ fn run_headless(config: AppConfig) -> Result<()> {
         }
     })
     .map_err(|e| AppError::Platform(format!("Ctrl+C: {e}")))?;
+    if record {
+        runtime.send(Command::SetRecording(true))?;
+    }
     runtime.send(Command::Resume)?;
     loop {
         match runtime.events.recv() {
@@ -80,7 +84,7 @@ fn app() -> Result<()> {
     #[cfg(windows)]
     if matches!(
         name,
-        "inspect" | "capture" | "run" | "validate" | "help" | "--help" | "-h"
+        "diagnose" | "inspect" | "capture" | "run" | "validate" | "help" | "--help" | "-h"
     ) {
         autoladle::platform::console::attach_parent_console();
     }
@@ -93,14 +97,38 @@ fn app() -> Result<()> {
     let mut explicit = false;
     #[cfg(windows)]
     let mut output = None;
-    if let Some(opt) = args.next() {
+    let input = if name == "diagnose" {
+        Some(launch_path(
+            &cwd,
+            Path::new(&args.next().ok_or_else(|| AppError::Config(HELP.into()))?),
+        )?)
+    } else {
+        None
+    };
+    let mut record = false;
+    let mut json = false;
+    let mut top = 10;
+    while let Some(opt) = args.next() {
+        if name == "run" && opt == "--record" && !record {
+            record = true;
+            continue;
+        }
+        if name == "diagnose" && opt == "--json" && !json {
+            json = true;
+            continue;
+        }
         let value = args
             .next()
             .filter(|v| !v.is_empty())
             .ok_or_else(|| AppError::Config(HELP.into()))?;
-        if matches!(name, "validate" | "run") && opt == "--config" {
+        if matches!(name, "validate" | "run" | "diagnose") && opt == "--config" && !explicit {
             path = launch_path(&cwd, Path::new(&value))?;
             explicit = true;
+        } else if name == "diagnose" && opt == "--top" {
+            top = value
+                .to_str()
+                .and_then(|s| s.parse().ok())
+                .ok_or_else(|| AppError::Config("--top 须为非负整数".into()))?;
         } else if name == "capture" && opt == "--out" {
             #[cfg(windows)]
             {
@@ -110,9 +138,7 @@ fn app() -> Result<()> {
             return Err(AppError::Config(HELP.into()));
         }
     }
-    if args.next().is_some() {
-        return Err(AppError::Config(HELP.into()));
-    }
+
     let exe = std::env::current_exe()?;
     let root = app_root(&cwd, &exe);
     std::env::set_current_dir(root)?;
@@ -147,6 +173,9 @@ fn app() -> Result<()> {
     {
         cfg.templates.manifest_path = packaged;
     }
+    if let Some(input) = input {
+        return diagnose::print(&diagnose::inspect(&input, &cfg, top)?, json);
+    }
     #[cfg(windows)]
     if name != "validate" {
         dpi::enable()?;
@@ -157,7 +186,7 @@ fn app() -> Result<()> {
         #[cfg(windows)]
         "gui" => ui::launch(cfg, path, log_path),
         #[cfg(windows)]
-        "run" => run_headless(cfg),
+        "run" => run_headless(cfg, record),
         #[cfg(windows)]
         "inspect" => {
             let windows = WindowLocator::list(&cfg.window)?;

@@ -57,7 +57,7 @@ fn local_time() -> windows::Win32::Foundation::SYSTEMTIME {
 }
 
 #[cfg(windows)]
-fn file_stamp() -> String {
+pub(crate) fn file_stamp() -> String {
     let t = local_time();
     format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
@@ -74,7 +74,7 @@ fn epoch_seconds() -> u64 {
 }
 
 #[cfg(not(windows))]
-fn file_stamp() -> String {
+pub(crate) fn file_stamp() -> String {
     utc_file_stamp(epoch_seconds())
 }
 

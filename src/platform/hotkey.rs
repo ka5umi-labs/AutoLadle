@@ -21,6 +21,7 @@ pub enum HotkeyAction {
     Toggle,
     Exit,
     Capture,
+    MarkIncident,
 }
 
 pub use crate::config::parse_hotkey as parse;
@@ -37,7 +38,7 @@ impl Drop for Registrations {
         }
     }
 }
-fn register(keys: &[(u32, u32); 3]) -> Result<Registrations> {
+fn register(keys: &[(u32, u32); 4]) -> Result<Registrations> {
     let mut bound = Registrations(0);
     for (n, &(m, vk)) in keys.iter().enumerate() {
         let id = (n + 1) as i32;
@@ -81,6 +82,7 @@ fn pump(stop: &OwnedHandle, callback: &impl Fn(HotkeyAction)) {
                     1 => callback(HotkeyAction::Toggle),
                     2 => callback(HotkeyAction::Exit),
                     3 => callback(HotkeyAction::Capture),
+                    4 => callback(HotkeyAction::MarkIncident),
                     other => tracing::warn!(other, "Unknown hotkey ID"),
                 }
             }
@@ -102,8 +104,13 @@ impl HotkeyThread {
             parse(&config.toggle_pause)?,
             parse(&config.safe_exit)?,
             parse(&config.quick_capture)?,
+            parse(&config.mark_incident)?,
         ];
-        if keys[0] == keys[1] || keys[0] == keys[2] || keys[1] == keys[2] {
+        if keys
+            .iter()
+            .enumerate()
+            .any(|(i, key)| keys[..i].contains(key))
+        {
             return Err(fail("Duplicate global hotkey bindings"));
         }
         // SAFETY: creates an unnamed manual-reset event; ownership is transferred

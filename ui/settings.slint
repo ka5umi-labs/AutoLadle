@@ -296,6 +296,69 @@ export component SettingsPage inherits VerticalLayout {
                 value <=> AppState.draft-hotkey-capture;
                 edited(_) => { AppState.draft-edited(); }
             }
+            LabeledInput {
+                horizontal-stretch: 1; preferred-width: 0px;
+                label: "标记黑匣子"; placeholder: "F11"; monospace: true;
+                value <=> AppState.draft-hotkey-mark;
+                edited(_) => { AppState.draft-edited(); }
+            }
+        }
+    }
+    SurfaceCard {
+        title: "诊断与录制";
+        HorizontalLayout {
+            spacing: 12px;
+            ToggleRow { label: "开启黑匣子"; checked <=> AppState.draft-flight-recorder-enabled; toggled(_) => { AppState.draft-edited(); } }
+            ToggleRow { label: "导出带标注的 MP4"; checked <=> AppState.draft-recording-export-mp4; toggled(_) => { AppState.draft-edited(); } }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            LabeledInput { label: "诊断输出目录"; value <=> AppState.draft-output-dir; edited(_) => { AppState.draft-edited(); } }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            NumberStepper {
+                label: "缓冲帧数"; value <=> AppState.draft-ring-buffer-frames;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("ring_buffer_frames", -1); }
+                increment => { AppState.nudge-number("ring_buffer_frames", 1); }
+            }
+            NumberStepper {
+                label: "停滞扫描次数（0 关闭）"; value <=> AppState.draft-stall-scan-threshold;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("stall_scan_threshold", -1); }
+                increment => { AppState.nudge-number("stall_scan_threshold", 1); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            NumberStepper {
+                label: "自动导出冷却（秒）"; value <=> AppState.draft-auto-dump-cooldown-secs;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("auto_dump_cooldown_secs", -1); }
+                increment => { AppState.nudge-number("auto_dump_cooldown_secs", 1); }
+            }
+            NumberStepper {
+                label: "磁盘配额（MiB）"; value <=> AppState.draft-max-disk-mb;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("max_disk_mb", -1); }
+                increment => { AppState.nudge-number("max_disk_mb", 1); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            NumberStepper {
+                label: "补采帧率（FPS）"; value <=> AppState.draft-recording-fps;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("recording_fps", -1); }
+                increment => { AppState.nudge-number("recording_fps", 1); }
+            }
+            NumberStepper {
+                label: "最长录制时间（秒）"; value <=> AppState.draft-recording-max-secs;
+                edited(_) => { AppState.draft-edited(); }
+                decrement => { AppState.nudge-number("recording_max_secs", -1); }
+                increment => { AppState.nudge-number("recording_max_secs", 1); }
+            }
         }
     }
 }

@@ -1212,3 +1212,37 @@ fn gradient_recovers_flashing_text_only_on_the_authorized_button_color() -> Test
     }
     Ok(())
 }
+
+#[test]
+fn diagnose_reports_independent_gates_on_same_raw_peak() -> TestResult {
+    let (_dir, cfg) = fixture(false)?;
+    let mut f = frame(128, 96);
+    stamp(&mut f, &patch(), 40, 35, false);
+    for (extra, flags) in [
+        ("red_dot={x=26,y=2,radius=2}", (false, true, true)),
+        ("color_filter=\"reward_green\"", (true, false, true)),
+        ("min_saturation=0.15", (true, true, false)),
+    ] {
+        single_fixture(&cfg, extra)?;
+        let mut cache = TemplateCache::load(&cfg)?;
+        cache.prepare(128, 96)?;
+        let reports = cache.diagnose_frame(&f);
+        assert_eq!(reports.len(), 1);
+        let d = &reports[0];
+        assert!(!d.matched);
+        assert_eq!(d.passed_threshold, Some(true));
+        assert_eq!(
+            (d.passed_red_dot, d.passed_color_filter, d.passed_saturation),
+            (Some(flags.0), Some(flags.1), Some(flags.2))
+        );
+        assert_eq!(d.best_raw_rect.map(|r| (r.x, r.y)), Some((40, 35)));
+    }
+    single_fixture(&cfg, "")?;
+    let mut cache = TemplateCache::load(&cfg)?;
+    cache.prepare(128, 96)?;
+    let reports = cache.diagnose_frame(&f);
+    assert!(reports[0].matched);
+    assert_eq!(reports[0].matched_rect, cache.detect("button", &f));
+    assert_eq!(reports[0].action_rect, reports[0].matched_rect);
+    Ok(())
+}

@@ -57,6 +57,7 @@ pub struct AppConfig {
     pub anti_detect: AntiDetect,
     pub window: Window,
     pub hotkeys: Hotkeys,
+    pub diagnostics: Diagnostics,
     pub templates: Templates,
 }
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -215,6 +216,7 @@ impl Default for Window {
 pub struct Hotkeys {
     pub toggle_pause: String,
     pub safe_exit: String,
+    pub mark_incident: String,
     pub quick_capture: String,
 }
 impl Default for Hotkeys {
@@ -222,7 +224,36 @@ impl Default for Hotkeys {
         Self {
             toggle_pause: "F8".into(),
             safe_exit: "F9".into(),
+            mark_incident: "F11".into(),
             quick_capture: "F10".into(),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Diagnostics {
+    pub flight_recorder_enabled: bool,
+    pub ring_buffer_frames: u32,
+    pub stall_scan_threshold: u32,
+    pub auto_dump_cooldown_secs: u64,
+    pub output_dir: PathBuf,
+    pub max_disk_mb: u64,
+    pub recording_fps: u32,
+    pub recording_max_secs: u64,
+    pub recording_export_mp4: bool,
+}
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self {
+            flight_recorder_enabled: true,
+            ring_buffer_frames: 20,
+            stall_scan_threshold: 20,
+            auto_dump_cooldown_secs: 15,
+            output_dir: "diagnostics".into(),
+            max_disk_mb: 512,
+            recording_fps: 4,
+            recording_max_secs: 300,
+            recording_export_mp4: true,
         }
     }
 }
@@ -331,11 +362,46 @@ impl AppConfig {
         {
             return Err(AppError::Config("模板路径不能为空".into()));
         }
+        let d = &self.diagnostics;
+        if !(4..=60).contains(&d.ring_buffer_frames) {
+            return Err(AppError::Config(
+                "diagnostics.ring_buffer_frames 须在 4..=60 范围内".into(),
+            ));
+        }
+        if !(0..=600).contains(&d.stall_scan_threshold) {
+            return Err(AppError::Config(
+                "diagnostics.stall_scan_threshold 须在 0..=600 范围内".into(),
+            ));
+        }
+        if !(1..=3600).contains(&d.auto_dump_cooldown_secs) {
+            return Err(AppError::Config(
+                "diagnostics.auto_dump_cooldown_secs 须在 1..=3600 范围内".into(),
+            ));
+        }
+        if !(32..=16384).contains(&d.max_disk_mb) {
+            return Err(AppError::Config(
+                "diagnostics.max_disk_mb 须在 32..=16384 范围内".into(),
+            ));
+        }
+        if !(1..=15).contains(&d.recording_fps) {
+            return Err(AppError::Config(
+                "diagnostics.recording_fps 须在 1..=15 范围内".into(),
+            ));
+        }
+        if !(10..=3600).contains(&d.recording_max_secs) {
+            return Err(AppError::Config(
+                "diagnostics.recording_max_secs 须在 10..=3600 范围内".into(),
+            ));
+        }
+        if d.output_dir.as_os_str().is_empty() {
+            return Err(AppError::Config("诊断目录不能为空".into()));
+        }
         let mut keys = std::collections::HashSet::new();
         for text in [
             &self.hotkeys.toggle_pause,
             &self.hotkeys.safe_exit,
             &self.hotkeys.quick_capture,
+            &self.hotkeys.mark_incident,
         ] {
             if !keys.insert(parse_hotkey(text)?) {
                 return Err(AppError::Config(format!("热键重复: {text}")));
@@ -410,6 +476,37 @@ mod tests {
         for cats in [0, 1, 10, 11] {
             cfg.tasks.travel_max_cats = cats;
             assert_eq!(cfg.validate().is_ok(), (1..=10).contains(&cats));
+        }
+        Ok(())
+    }
+    #[test]
+    fn diagnostics_limits_and_fourth_hotkey() -> Result<()> {
+        let legacy: AppConfig = toml::from_str("")?;
+        assert_eq!(legacy, AppConfig::default());
+        for (field, min, max) in [
+            ("ring_buffer_frames", 4, 60),
+            ("stall_scan_threshold", 0, 600),
+            ("auto_dump_cooldown_secs", 1, 3600),
+            ("max_disk_mb", 32, 16384),
+            ("recording_fps", 1, 15),
+            ("recording_max_secs", 10, 3600),
+        ] {
+            for n in [min - 1, min, max, max + 1] {
+                let text = format!("[diagnostics]\n{field}={n}");
+                assert_eq!(
+                    toml::from_str::<AppConfig>(&text).is_ok_and(|c| c.validate().is_ok()),
+                    (min..=max).contains(&n),
+                    "{text}"
+                );
+            }
+        }
+        for text in [
+            "[diagnostics]\noutput_dir=''",
+            "[hotkeys]\nmark_incident='F13'",
+            "[hotkeys]\nmark_incident=' f10 '",
+            "[diagnostics]\ntypo=true",
+        ] {
+            assert!(!toml::from_str::<AppConfig>(text).is_ok_and(|c| c.validate().is_ok()));
         }
         Ok(())
     }
