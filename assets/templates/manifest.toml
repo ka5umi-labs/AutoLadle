@@ -543,13 +543,36 @@ roi = { anchor = "TopLeft", x = 0.64814815, y = 0.39790576, width = 0.19444444, 
 color_filter = "free_teal"
 
 [[templates]]
+id = "travel_refresh_ad_btn"
+file = "travel_refresh_ad_btn.png"
+source_scale = 1.02688172
+threshold = 0.84
+roi = { anchor = "TopLeft", x = 0.295, y = 0.798, width = 0.155, height = 0.035 }
+color_filter = "free_teal"
+requires_ad_free = true
+
+[[templates]]
+id = "travel_refresh_free_btn"
+file = "travel_refresh_free_btn.png"
+source_scale = 1.02688172
+threshold = 0.84
+roi = { anchor = "TopLeft", x = 0.59, y = 0.798, width = 0.14, height = 0.035 }
+color_filter = "free_teal"
+requires_ad_free = false
+
+[[templates]]
+id = "travel_in_progress"
+file = "travel_in_progress.png"
+source_scale = 1.02688172
+threshold = 0.84
+roi = { anchor = "TopLeft", x = 0.64814815, y = 0.39790576, width = 0.19444444, height = 0.36020942 }
+
+[[templates]]
 id = "travel_reward_popup"
 file = "travel_reward_popup.png"
 source_scale = 1.02688172
 threshold = 0.88
 roi = { anchor = "TopLeft", x = 0.39814815, y = 0.44607330, width = 0.20740741, height = 0.03979058 }
-click_bottom_box = { width = 22, height = 10 }
-click_offset_y = 27
 
 [[templates]]
 id = "travel_select_marker"

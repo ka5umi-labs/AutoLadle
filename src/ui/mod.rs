@@ -13,13 +13,13 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::TryRecvError,
     },
-    time::Instant,
 };
 
 use crate::{
     config::AppConfig,
     engine::worker::{Command, Event, Runtime},
     error::{AppError, Result},
+    logging::RunTimer,
 };
 use slint::{
     CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak,
@@ -118,7 +118,7 @@ struct Console {
     running: bool,
     exiting: bool,
     disconnected: bool,
-    start: Instant,
+    timer: RunTimer,
     log_model: Rc<VecModel<LogEntry>>,
     log_revision: i32,
     template_model: Rc<VecModel<TemplateRow>>,
@@ -126,7 +126,12 @@ struct Console {
 }
 
 impl Console {
-    fn new(window: &AppWindow, config: AppConfig, path: PathBuf) -> Result<Self> {
+    fn new(
+        window: &AppWindow,
+        config: AppConfig,
+        path: PathBuf,
+        log_path: Option<PathBuf>,
+    ) -> Result<Self> {
         let wake_scheduled = Arc::new(AtomicBool::new(false));
         let runtime_wake = Arc::clone(&wake_scheduled);
         let runtime = Runtime::start(config.clone(), move || schedule_pump(&runtime_wake))?;
@@ -164,7 +169,7 @@ impl Console {
             running: false,
             exiting: false,
             disconnected: false,
-            start: Instant::now(),
+            timer: RunTimer::default(),
             log_model,
             log_revision: 0,
             template_model,
@@ -188,6 +193,9 @@ impl Console {
                 ),
             );
         }
+        if let Some(path) = log_path {
+            console.record(false, format!("运行日志已自动保存至：{}", path.display()));
+        }
         let _sent = console.send(Command::Refresh);
         Ok(console)
     }
@@ -201,7 +209,7 @@ impl Console {
             let _dropped = self.log_model.remove(0);
         }
         self.log_model.push(LogEntry {
-            time: SharedString::from(binding::format_elapsed(self.start.elapsed().as_secs())),
+            time: SharedString::from(binding::format_elapsed(self.timer.elapsed().as_secs())),
             warning,
             text: SharedString::from(text),
         });
@@ -226,6 +234,8 @@ impl Console {
     fn notify(&mut self, warning: bool, text: String) {
         if warning {
             tracing::warn!("{text}");
+        } else {
+            tracing::info!("{text}");
         }
         if let Some(win) = self.upgrade_window() {
             let state = win.global::<AppState<'_>>();
@@ -696,9 +706,9 @@ fn wire_callbacks(window: &AppWindow, console: &Rc<RefCell<Console>>) {
 }
 
 /// Launch the native Slint UI. The worker always starts paused.
-pub fn launch(config: AppConfig, path: PathBuf) -> Result<()> {
+pub fn launch(config: AppConfig, path: PathBuf, log_path: Option<PathBuf>) -> Result<()> {
     let window = AppWindow::new().map_err(|err| AppError::Ui(err.to_string()))?;
-    let console = Rc::new(RefCell::new(Console::new(&window, config, path)?));
+    let console = Rc::new(RefCell::new(Console::new(&window, config, path, log_path)?));
 
     let pump_console = Rc::downgrade(&console);
     let pump_window = window.as_weak();
@@ -772,6 +782,7 @@ mod tests {
             custom.tasks.achievement = true;
             custom.tasks.mail_or_gift = false;
             custom.tasks.travel_agency = true;
+            custom.tasks.travel_max_cats = 7;
             custom.random_events.butterfly = true;
             custom.random_events.event_snail = true;
             custom.random_events.offline_reward = true;
@@ -835,6 +846,9 @@ mod tests {
             let cfg = AppConfig::default();
             binding::push_draft_to_ui(&state, &cfg);
 
+            assert!(binding::apply_nudge(&state, &cfg, "travel_max_cats", 10));
+            assert_eq!(state.get_draft_task_travel_max_cats().as_str(), "10");
+            assert!(!binding::apply_nudge(&state, &cfg, "travel_max_cats", 1));
             state.set_draft_smooth_move_steps(SharedString::from("1"));
             assert!(!binding::apply_nudge(&state, &cfg, "smooth_move_steps", -1));
             assert_eq!(state.get_draft_smooth_move_steps().as_str(), "1");
@@ -858,6 +872,7 @@ mod tests {
                     &window,
                     AppConfig::default(),
                     cfg_path.clone(),
+                    None,
                 )?));
                 wire_callbacks(&window, &console);
 

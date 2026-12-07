@@ -141,6 +141,12 @@ const ROUND_SEVENTEEN: &[(u8, &str)] = &[
     (XMAS_FAR, "client-1796363522469580800.png"),
     (XMAS_MID, "client-1796363538783933800.png"),
 ];
+const TRAVEL_REWARDS: &[(u8, &str)] = &[
+    (201, "client-1796375201288119300.png"),
+    (204, "client-1796375204116336200.png"),
+    (205, "client-1796375205421476500.png"),
+    (207, "client-1796375207022799900.png"),
+];
 // Integer per mille: 102.5% must not be truncated to 102% or 103%.
 const SCALES: [u32; 5] = [800, 1000, 1025, 1200, 1250];
 const OPTIONAL: &[(u8, &str)] = &[
@@ -168,6 +174,7 @@ fn filename(n: u8) -> String {
         .chain(ROUND_FIFTEEN)
         .chain(ROUND_SIXTEEN)
         .chain(ROUND_SEVENTEEN)
+        .chain(TRAVEL_REWARDS)
         .find(|(key, _)| *key == n)
         .map_or_else(|| format!("client{n}.png"), |(_, name)| (*name).into())
 }
@@ -211,6 +218,7 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
         ROUND_FIFTEEN,
         ROUND_SIXTEEN,
         ROUND_SEVENTEEN,
+        TRAVEL_REWARDS,
     ] {
         let mut present = false;
         for (_, name) in session {
@@ -239,7 +247,7 @@ fn load_frames(root: &Path) -> Result<Option<Frames>> {
                 COIN_BOX | BARE_SHUTTER => (543, 1010),
                 XMAS_SNAIL..=BALLOON_HUD => (546, 1010),
                 NIGHT_FIRST..=FERRET_UPGRADE => (552, 1010),
-                XMAS_FAR | XMAS_MID => (560, 1010),
+                XMAS_FAR | XMAS_MID | 201 | 204 | 205 | 207 => (560, 1010),
                 66..=77 => (541, 1010),
                 _ => (540, 1010),
             },
@@ -331,7 +339,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 63);
+    assert_eq!(annotated.len(), 66);
     Ok(())
 }
 
@@ -364,12 +372,27 @@ const LABELS: &[Label] = &[
     ),
     label(
         "travel_list_marker",
-        &[69, 71, 72, 77],
+        &[69, 71, 72, 77, 201, 204, 205, 207],
         (368, 290, 486, 396),
     ),
     label("travel_claim_btn", &[69], (359, 458, 450, 753)),
     label("travel_depart_btn", &[77], (359, 458, 450, 637)),
-    label("travel_reward_popup", &[70, 71, 72], (225, 485, 315, 579)),
+    label(
+        "travel_refresh_ad_btn",
+        &[69, 77, 207],
+        (136, 820, 266, 866),
+    ),
+    label(
+        "travel_refresh_free_btn",
+        &[69, 77, 207],
+        (286, 820, 416, 866),
+    ),
+    label("travel_in_progress", &[77], (359, 692, 450, 753)),
+    label(
+        "travel_reward_popup",
+        &[70, 71, 72, 201, 204, 205],
+        (225, 485, 315, 579),
+    ),
     label(
         "travel_select_marker",
         &[73, 74, 75, 76],
@@ -1250,6 +1273,9 @@ fn real_corpus_recognition_and_click_geometry() -> Result<()> {
 // instead of sending it. A tick must return exactly what it dispatched (including None).
 struct RealDetector<'a>(&'a TemplateCache);
 impl VisionDetector for RealDetector<'_> {
+    fn count(&mut self, f: &FrameBuffer, id: &'static str) -> Result<usize> {
+        Ok(self.0.count(id, f))
+    }
     fn detect(&mut self, f: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
         let Some(raw) = self.0.detect(id, f) else {
             return Ok(None);
@@ -3359,7 +3385,7 @@ fn seasonal_snails_land_on_body_and_claim_with_name_hidden_at_all_scales() -> Re
 }
 
 #[test]
-fn travel_claims_dispatches_and_backs_off_on_exhaustion() -> Result<()> {
+fn travel_unavailable_cats_back_off_for_five_minutes() -> Result<()> {
     let Some(mut corpus) = Corpus::open()? else {
         return Ok(());
     };
@@ -3375,14 +3401,19 @@ fn travel_claims_dispatches_and_backs_off_on_exhaustion() -> Result<()> {
         }
     }
     run.c.features.auto_daily_tasks = true;
+    run.c.tasks.travel_max_cats = 4;
     run.click(66, 0, "travel_entry")?;
     for (i, n) in [70, 71, 72].into_iter().enumerate() {
         let ms = 1000 + i as u64 * 2000;
         run.click(69, ms, "travel_claim_btn")?;
         run.idle(n, ms + 100)?;
         run.idle(n, ms + 599)?;
-        let a = run.click(n, ms + 600, "travel_reward_popup")?;
-        assert!(inside((249, 518, 291, 548), a.x, a.y + TOP));
+        let a = run.action(n, ms + 600)?;
+        assert_eq!(
+            (a.id, a.kind),
+            ("travel_reward_popup", ActionKind::ClickBackdrop)
+        );
+        assert!(inside((205, 290, 260, 338), a.x, a.y + TOP));
     }
     for (i, (before, after)) in [(73, 74), (75, 76)].into_iter().enumerate() {
         let ms = 7000 + i as u64 * 3000;
@@ -3400,6 +3431,203 @@ fn travel_claims_dispatches_and_backs_off_on_exhaustion() -> Result<()> {
     run.idle(66, 316999)?;
     run.click(66, 317000, "travel_entry")?;
     run.click(77, 318000, "travel_depart_btn")?;
+    Ok(())
+}
+
+#[test]
+fn travel_claims_dispatches_and_backs_off_on_exhaustion() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_daily_tasks = true;
+    cfg.tasks.travel_agency = true;
+    let start = Instant::now();
+    for scale in SCALES {
+        for n in [70, 71, 72, 201, 204, 205] {
+            let Some(original) = corpus.frames.get(&n) else {
+                continue;
+            };
+            let frame = scaled(original, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            let mut engine = AutomationEngine::new();
+            assert!(observe(&mut engine, &cfg, &frame, &corpus.cache, start)?.is_none());
+            let action = observe(
+                &mut engine,
+                &cfg,
+                &frame,
+                &corpus.cache,
+                start + Duration::from_millis(500),
+            )?
+            .ok_or_else(|| problem(format!("client{n} @ {scale}: missing reward dismissal")))?;
+            assert_eq!(
+                (action.id, action.kind),
+                ("travel_reward_popup", ActionKind::ClickBackdrop)
+            );
+            assert_eq!(action.bounds, percent_rect(&frame, 39, 25, 8, 4));
+            assert!(action.bounds.contains(action.x, action.y));
+            let (x, y) = original_point(action.x, action.y, &frame, original);
+            assert!(inside((205, 290, 268, 338), x, y));
+            for row in action.bounds.y..action.bounds.y + action.bounds.height {
+                let i = (row * frame.width + action.bounds.x) as usize;
+                assert!(
+                    frame.gray[i..i + action.bounds.width as usize]
+                        .iter()
+                        .all(|&l| l < 152)
+                );
+            }
+        }
+        let Some(original) = corpus.frames.get(&77) else {
+            continue;
+        };
+        let frame = scaled(original, scale)?;
+        corpus.cache.prepare(frame.width, frame.height)?;
+        assert_eq!(corpus.cache.count("travel_in_progress", &frame), 1);
+        assert_eq!(corpus.cache.count("travel_depart_btn", &frame), 2);
+        cfg.tasks.travel_max_cats = 1;
+        let mut engine = AutomationEngine::new();
+        let a = observe(&mut engine, &cfg, &frame, &corpus.cache, start)?
+            .ok_or_else(|| problem("no list dismissal"))?;
+        assert_eq!(
+            (a.id, a.kind),
+            ("travel_list_marker", ActionKind::ClickBackdrop)
+        );
+        cfg.tasks.travel_max_cats = 3;
+        let mut engine = AutomationEngine::new();
+        let mut replay = |n, sec, expected| -> Result<()> {
+            let original = corpus
+                .frames
+                .get(&n)
+                .ok_or_else(|| problem("missing travel frame"))?;
+            let frame = scaled(original, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            let at = start + Duration::from_secs(sec);
+            let plan = engine.plan(&cfg, &frame, &mut RealDetector(&corpus.cache), at, true)?;
+            let action = if let Some(plan) = plan {
+                engine.finish_at(plan, Ok(()), at)?
+            } else {
+                None
+            };
+            assert_eq!(action.map(|a| a.id), expected, "client{n} @ {scale}");
+            Ok(())
+        };
+        replay(69, 0, Some("travel_claim_btn"))?;
+        replay(77, 1, Some("travel_depart_btn"))?;
+        replay(73, 2, Some("travel_quick_select"))?;
+        replay(74, 3, Some("travel_confirm_btn"))?;
+        if corpus.frames.contains_key(&207) {
+            replay(207, 4, Some("travel_refresh_free_btn"))?;
+        }
+        replay(77, 5, Some("travel_depart_btn"))?;
+        replay(76, 6, Some("travel_confirm_btn"))?;
+        replay(77, 7, Some("travel_list_marker"))?;
+        replay(66, 306, None)?;
+        replay(66, 307, Some("travel_entry"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn travel_refresh_privileges_and_disabled_buttons_at_every_scale() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let Some(original) = corpus.frames.get(&207) else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_daily_tasks = true;
+    cfg.tasks.travel_agency = true;
+    assert!(corpus.cache.requires_ad_free("travel_refresh_ad_btn"));
+    assert!(!corpus.cache.requires_ad_free("travel_refresh_free_btn"));
+    for (pass, gray_ad, gray_free, expected) in [
+        (true, false, false, "travel_refresh_ad_btn"),
+        (false, false, false, "travel_refresh_free_btn"),
+        (true, true, false, "travel_refresh_free_btn"),
+        (true, true, true, "travel_list_marker"),
+        (false, false, true, "travel_list_marker"),
+    ] {
+        cfg.privileges.ad_free_pass = pass;
+        let mut source = fixture(original);
+        for (disabled, left) in [(gray_ad, 145), (gray_free, 295)] {
+            if disabled {
+                for y in 819 - TOP..867 - TOP {
+                    for x in left..left + 122 {
+                        let i = (y * source.width + x) as usize;
+                        source.rgba[4 * i..4 * i + 3].fill(original.gray[i]);
+                    }
+                }
+            }
+        }
+        for scale in SCALES {
+            let frame = scaled(&source, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            assert_eq!(
+                corpus
+                    .cache
+                    .detect("travel_refresh_ad_btn", &frame)
+                    .is_some(),
+                !gray_ad
+            );
+            assert_eq!(
+                corpus
+                    .cache
+                    .detect("travel_refresh_free_btn", &frame)
+                    .is_some(),
+                !gray_free
+            );
+            assert_eq!(corpus.cache.count("travel_in_progress", &frame), 0);
+            let mut engine = AutomationEngine::new();
+            let a = observe(&mut engine, &cfg, &frame, &corpus.cache, Instant::now())?
+                .ok_or_else(|| problem("no empty-list action"))?;
+            assert_eq!(a.id, expected, "pass={pass} @ {scale}");
+            if expected == "travel_list_marker" {
+                assert_eq!(a.kind, ActionKind::ClickBackdrop);
+            } else {
+                let (x, y) = original_point(a.x, a.y, &frame, original);
+                let left = if expected == "travel_refresh_ad_btn" {
+                    145
+                } else {
+                    295
+                };
+                assert!(inside((left, 820, left + 122, 866), x, y));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn travel_counts_multiple_in_progress_rows_at_every_scale() -> Result<()> {
+    let Some(mut corpus) = Corpus::open()? else {
+        return Ok(());
+    };
+    let Some(original) = corpus.frames.get(&77) else {
+        return Ok(());
+    };
+    let mut source = fixture(original);
+    // Copy the actual third-row button onto successive depart buttons.
+    for copies in 0..=2 {
+        if copies > 0 {
+            for y in 0..60 {
+                let from = (original.width * (692 - TOP + y) + 358) as usize * 4;
+                let to = (original.width * (458 - TOP + 117 * (copies - 1) + y) + 358) as usize * 4;
+                source.rgba[to..to + 92 * 4].copy_from_slice(&original.rgba[from..from + 92 * 4]);
+            }
+        }
+        for scale in SCALES {
+            let frame = scaled(&source, scale)?;
+            corpus.cache.prepare(frame.width, frame.height)?;
+            assert_eq!(
+                corpus.cache.count("travel_in_progress", &frame),
+                (1 + copies) as usize
+            );
+            assert_eq!(
+                corpus.cache.count("travel_depart_btn", &frame),
+                (2 - copies) as usize
+            );
+        }
+    }
     Ok(())
 }
 
@@ -3434,9 +3662,13 @@ fn travel_rows_stop_above_ad_and_refresh_at_every_scale() -> Result<()> {
                     problem(format!("client{n} @ {scale}: missing row action {step}"))
                 })?;
                 if remaining.is_empty() {
-                    assert_eq!(a.kind, ActionKind::ClickBackdrop);
-                    assert!(backdrops(&frame).contains(&a.bounds));
+                    assert_eq!(
+                        (a.id, a.kind),
+                        ("travel_refresh_free_btn", ActionKind::Click)
+                    );
+                    assert_eq!(corpus.cache.count(button, &frame), 0);
                 } else {
+                    assert_eq!(corpus.cache.count(button, &frame), remaining.len());
                     assert_eq!((a.id, a.kind), (button, ActionKind::Click));
                     let r = a.bounds;
                     let (x1, y1) = original_point(r.x, r.y, &frame, original);

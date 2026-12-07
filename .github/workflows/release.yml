@@ -1,0 +1,119 @@
+name: Release Windows x64
+
+'on':
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: |
+          cargo test --all-targets --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo test failed ($LASTEXITCODE)" }
+
+      - name: Build release
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
+
+      - name: Stage, validate and package
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Require a fresh staging directory; never merge files from an earlier build.
+          $stage = (New-Item -ItemType Directory -Path dist/autoladle-windows-x64).FullName
+          $assets = (New-Item -ItemType Directory -Path "$stage/assets").FullName
+          $overrides = (New-Item -ItemType Directory -Path "$assets/templates_override").FullName
+          Copy-Item -LiteralPath 'target/release/autoladle.exe', 'config.example.toml', 'README.md' -Destination $stage
+          Copy-Item -LiteralPath assets/templates -Destination $assets -Recurse -Force
+          if (Test-Path -LiteralPath assets/templates_override/.gitkeep -PathType Leaf) {
+            Copy-Item -LiteralPath assets/templates_override/.gitkeep -Destination $overrides -Force
+          }
+
+          Push-Location -LiteralPath $stage
+          try {
+            # Pipeline the GUI-subsystem executable so pwsh waits for its exit code.
+            .\autoladle.exe validate --config config.example.toml | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Packaged executable failed validation ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+
+          $zip = 'autoladle-windows-x64.zip'
+          $dist = (Get-Item -LiteralPath dist).FullName
+          [IO.Compression.ZipFile]::CreateFromDirectory($stage, "$dist/$zip", 'Optimal', $false)
+          Copy-Item -LiteralPath "$stage/autoladle.exe" -Destination "$dist/autoladle.exe"
+          $sums = foreach ($name in $zip, 'autoladle.exe') {
+            $hash = (Get-FileHash -LiteralPath "$dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          Set-Content -LiteralPath "$dist/SHA256SUMS.txt" -Value $sums -Encoding ascii
+
+      - name: Publish rolling latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Handle native exit codes explicitly, including the expected release-not-found case.
+          $PSNativeCommandUseErrorActionPreference = $false
+          $manifest = (Get-Item -LiteralPath Cargo.toml).FullName
+          $metadata = cargo metadata --format-version 1 --no-deps --locked
+          if ($LASTEXITCODE -ne 0) { throw "Unable to read Cargo package metadata ($LASTEXITCODE)" }
+          $package = ($metadata | ConvertFrom-Json).packages | Where-Object { $_.manifest_path -eq $manifest }
+          if (-not $package.version) { throw 'Root package version missing from Cargo metadata' }
+          $subject = git log -1 --format=%s $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Unable to read commit title ($LASTEXITCODE)" }
+          $notes = @'
+          Package version: {0}
+          Commit: `{1}` — {2}
+          Built (UTC): {3}
+          Workflow run: {4}/{5}/actions/runs/{6}
+
+          - **autoladle-windows-x64.zip**: Extract the entire archive. From the extracted directory, run `.\autoladle.exe validate --config config.example.toml`. For first-time setup, copy `config.example.toml` to `config.toml`, then launch `.\autoladle.exe`.
+          - **autoladle.exe**: Executable only, for replacing the binary in an existing installation with matching assets. For a new installation, use the ZIP.
+
+          ### SHA-256 (`SHA256SUMS.txt`)
+          ```text
+          {7}
+          ```
+          '@ -f $package.version, $env:GITHUB_SHA, $subject, [DateTime]::UtcNow.ToString('u'), $env:GITHUB_SERVER_URL, $env:GITHUB_REPOSITORY, $env:GITHUB_RUN_ID, (Get-Content -Raw -LiteralPath dist/SHA256SUMS.txt).TrimEnd()
+          Set-Content -LiteralPath dist/RELEASE_NOTES.md -Value $notes -Encoding utf8NoBOM
+
+          git config user.name "github-actions[bot]"
+          if ($LASTEXITCODE -ne 0) { throw "git config user.name failed ($LASTEXITCODE)" }
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ($LASTEXITCODE -ne 0) { throw "git config user.email failed ($LASTEXITCODE)" }
+          git tag -f latest $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw "Failed to tag $env:GITHUB_SHA as latest ($LASTEXITCODE)" }
+          git push origin refs/tags/latest --force
+          if ($LASTEXITCODE -ne 0) { throw "Failed to push latest tag ($LASTEXITCODE)" }
+
+          $probe = gh release view latest --json id 2>&1
+          $probeCode = $LASTEXITCODE
+          if ($probeCode -eq 0) {
+            gh release edit latest --title "AutoLadle Latest (Windows x64)" --notes-file dist/RELEASE_NOTES.md --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit latest failed ($LASTEXITCODE)" }
+            gh release upload latest dist/autoladle-windows-x64.zip dist/autoladle.exe dist/SHA256SUMS.txt --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload latest failed ($LASTEXITCODE)" }
+          } elseif ($probeCode -eq 1 -and ($probe -match '^release not found$')) {
+            gh release create latest dist/autoladle-windows-x64.zip dist/autoladle.exe dist/SHA256SUMS.txt --title "AutoLadle Latest (Windows x64)" --notes-file dist/RELEASE_NOTES.md --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release create latest failed ($LASTEXITCODE)" }
+          } else {
+            throw "gh release view latest failed ($probeCode): $probe"
+          }

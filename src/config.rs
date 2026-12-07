@@ -111,6 +111,7 @@ pub struct Tasks {
     pub achievement: bool,
     pub mail_or_gift: bool,
     pub travel_agency: bool,
+    pub travel_max_cats: u32,
 }
 impl Default for Tasks {
     fn default() -> Self {
@@ -119,6 +120,7 @@ impl Default for Tasks {
             achievement: true,
             mail_or_gift: true,
             travel_agency: true,
+            travel_max_cats: 3,
         }
     }
 }
@@ -267,6 +269,11 @@ impl AppConfig {
             }
             Ok(())
         }
+        if !(1..=10).contains(&self.tasks.travel_max_cats) {
+            return Err(AppError::Config(
+                "旅行社同时派出的小猫数量必须在 1 到 10 之间".into(),
+            ));
+        }
         let a = &self.anti_detect;
         range(
             "扫描间隔",
@@ -394,6 +401,16 @@ mod tests {
         cfg.privileges.ad_free_pass = true;
         cfg.save(&path)?;
         assert_eq!(AppConfig::load(&path)?, cfg);
+        Ok(())
+    }
+    #[test]
+    fn travel_max_cats_defaults_for_existing_configs_and_checks_bounds() -> Result<()> {
+        let mut cfg: AppConfig = toml::from_str("[tasks]\ntravel_agency = true")?;
+        assert_eq!(cfg.tasks.travel_max_cats, 3);
+        for cats in [0, 1, 10, 11] {
+            cfg.tasks.travel_max_cats = cats;
+            assert_eq!(cfg.validate().is_ok(), (1..=10).contains(&cats));
+        }
         Ok(())
     }
     #[test]

@@ -59,7 +59,7 @@ component EngineControlCard inherits SurfaceCard {
         }
 
         StatusPill {
-            text: AppState.active-travel-enabled ? "旅行社：开启" : "旅行社：关闭";
+            text: AppState.active-travel-enabled ? "旅行社目标 " + AppState.active-travel-max-cats + " 只" : "旅行社：关闭";
             tone: "muted";
         }
     }

@@ -1,4 +1,5 @@
 /target/
 /captures/
+/logs/
 /config.toml
 /assets/templates_override/*.png

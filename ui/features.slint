@@ -251,12 +251,21 @@ export component FeaturesPage inherits VerticalLayout {
             ToggleRow {
                 horizontal-stretch: 1;
                 preferred-width: 0px;
-                label: "蓝天旅行社（领奖与一键派出）";
-                description: "自动领取完成旅行奖励并一键派出猫咪；不点击底部刷新与广告补次";
+                label: "蓝天旅行社";
+                description: "自动领奖并按设定数量派出小猫。数量不足且无可派路线时自动刷新，有免广告特权时优先使用左侧按钮。";
                 checked <=> AppState.draft-task-travel-agency;
                 enabled: AppState.draft-auto-daily-tasks;
                 toggled(_) => { AppState.draft-edited(); }
             }
+        }
+        NumberStepper {
+            label: "同时派出小猫";
+            unit: "只";
+            value <=> AppState.draft-task-travel-max-cats;
+            enabled: AppState.draft-auto-daily-tasks && AppState.draft-task-travel-agency;
+            edited(_) => { AppState.draft-edited(); }
+            decrement => { AppState.nudge-number("travel_max_cats", -1); }
+            increment => { AppState.nudge-number("travel_max_cats", 1); }
         }
     }
 

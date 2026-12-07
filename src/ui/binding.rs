@@ -90,6 +90,7 @@ pub(super) fn push_active_summary(state: &AppState<'_>, active: &AppConfig) {
         UpgradeMode::LongPress => "升级：持续长按",
         UpgradeMode::Click => "升级：单击",
     }));
+    state.set_active_travel_max_cats(active.tasks.travel_max_cats.to_string().into());
     state.set_active_travel_enabled(active.features.auto_daily_tasks && active.tasks.travel_agency);
     state.set_active_hotkey_toggle(SharedString::from(active.hotkeys.toggle_pause.as_str()));
     state.set_active_hotkey_exit(SharedString::from(active.hotkeys.safe_exit.as_str()));
@@ -118,6 +119,7 @@ pub(super) fn push_draft_to_ui(state: &AppState<'_>, cfg: &AppConfig) {
     state.set_draft_task_achievement(t.achievement);
     state.set_draft_task_mail_or_gift(t.mail_or_gift);
     state.set_draft_task_travel_agency(t.travel_agency);
+    state.set_draft_task_travel_max_cats(t.travel_max_cats.to_string().into());
 
     let r = &cfg.random_events;
     state.set_draft_event_hot_air_balloon(r.hot_air_balloon);
@@ -211,6 +213,10 @@ pub(super) fn read_draft_from_ui(
     cfg.tasks.achievement = state.get_draft_task_achievement();
     cfg.tasks.mail_or_gift = state.get_draft_task_mail_or_gift();
     cfg.tasks.travel_agency = state.get_draft_task_travel_agency();
+    cfg.tasks.travel_max_cats = parse_u32_field(
+        "同时派出小猫",
+        state.get_draft_task_travel_max_cats().as_str(),
+    )?;
 
     cfg.random_events.hot_air_balloon = state.get_draft_event_hot_air_balloon();
     cfg.random_events.cat_gift = state.get_draft_event_cat_gift();
@@ -312,6 +318,13 @@ pub(super) fn apply_nudge(state: &AppState<'_>, base: &AppConfig, field: &str, d
             );
             commit_nudge(cur.as_str(), val.to_string(), |s| {
                 state.set_draft_scan_max_ms(s);
+            })
+        }
+        "travel_max_cats" => {
+            let cur = state.get_draft_task_travel_max_cats();
+            let val = nudge_u32(cur.as_str(), base.tasks.travel_max_cats, delta, 1, 10);
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_task_travel_max_cats(s);
             })
         }
         "smooth_move_steps" => {

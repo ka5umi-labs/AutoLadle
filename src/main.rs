@@ -3,6 +3,7 @@
 use autoladle::{
     config::AppConfig,
     error::{AppError, Result},
+    logging,
     vision::template::TemplateCache,
 };
 #[cfg(windows)]
@@ -63,13 +64,6 @@ fn run_headless(config: AppConfig) -> Result<()> {
     loop {
         match runtime.events.recv() {
             Ok(Event::Exited) => return Ok(()),
-            Ok(
-                Event::Log {
-                    warning: false,
-                    text,
-                }
-                | Event::Window(text),
-            ) => tracing::info!("{text}"),
             Ok(Event::Captured(path)) => tracing::info!("截图：{}", path.display()),
             Ok(_) => {}
             Err(e) => {
@@ -122,6 +116,24 @@ fn app() -> Result<()> {
     let exe = std::env::current_exe()?;
     let root = app_root(&cwd, &exe);
     std::env::set_current_dir(root)?;
+    let log_path = if matches!(name, "gui" | "run") {
+        let log_path = match logging::open_run_log(Path::new("logs"), name) {
+            Ok(path) => Some(path),
+            Err(error) => {
+                tracing::warn!("无法创建运行日志：{error}");
+                None
+            }
+        };
+        tracing::info!(
+            mode = name,
+            log = %log_path.as_deref().unwrap_or(Path::new("（未保存）")).display(),
+            config = %root.join(&path).display(),
+            "AutoLadle 启动"
+        );
+        log_path
+    } else {
+        None
+    };
     let mut cfg = config(&path, explicit)?;
     // A portable config may sit beside the EXE while the stock assets are still
     // installed in the repository. Resolve only the missing bundled manifest.
@@ -139,9 +151,11 @@ fn app() -> Result<()> {
     if name != "validate" {
         dpi::enable()?;
     }
+    #[cfg(not(windows))]
+    drop(log_path);
     match name {
         #[cfg(windows)]
-        "gui" => ui::launch(cfg, path),
+        "gui" => ui::launch(cfg, path, log_path),
         #[cfg(windows)]
         "run" => run_headless(cfg),
         #[cfg(windows)]
@@ -181,7 +195,9 @@ fn app() -> Result<()> {
 fn main() -> ExitCode {
     if let Err(e) = tracing_subscriber::fmt()
         .with_ansi(false)
-        .with_writer(std::io::stderr)
+        .with_max_level(tracing::Level::TRACE)
+        .with_timer(logging::RunTimer::default())
+        .with_writer(logging::writer)
         .try_init()
     {
         eprintln!("无法初始化日志：{e}");

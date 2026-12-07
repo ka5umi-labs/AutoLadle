@@ -2,6 +2,7 @@
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod logging;
 pub mod platform;
 #[cfg(windows)]
 pub mod ui;

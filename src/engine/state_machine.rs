@@ -42,6 +42,10 @@ pub trait VisionDetector {
         tracing::info!("{message}");
     }
 
+    fn count(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<usize> {
+        Ok(usize::from(self.detect(frame, id)?.is_some()))
+    }
+
     /// Applies template, saturation and red-dot tests. Errors abort this frame.
     fn detect(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<Option<Detection>>;
 }
@@ -246,6 +250,7 @@ struct Panel {
     actions: u8,
     closes: u8,
     quick_attempts: u8,
+    travel_confirmed: bool,
     switched: bool,
     warned_backdrop: bool,
 }
@@ -280,6 +285,7 @@ struct View<'a, D: ?Sized> {
     // Observations survive input rejection, unlike counters for submitted actions.
     previous_notice: Option<EpisodeNotice>,
     current_notice: Option<EpisodeNotice>,
+    travel_page_visible: bool,
     task_page_visible: bool,
     orphan_child: Option<&'static str>,
     // A missed follow-up is an observation, independent of the next input result.
@@ -303,6 +309,9 @@ impl<D: VisionDetector + ?Sized> View<'_, D> {
     }
     fn hit(&mut self, id: &'static str) -> Result<Option<Detection>> {
         self.detector.detect(self.frame, id)
+    }
+    fn count(&mut self, id: &'static str) -> Result<usize> {
+        self.detector.count(self.frame, id)
     }
     fn visible(&mut self, id: &'static str) -> Result<bool> {
         Ok(self.hit(id)?.is_some())
@@ -461,12 +470,22 @@ impl PlannedAction {
                 tracing::warn!(panel = p.id, "已达关闭重试上限；同一弹窗持续可见时不再输入");
             }
         }
+        match self.action.id {
+            "travel_depart_btn" => engine.travel_session.depart_attempts_without_select += 1,
+            "travel_confirm_btn" => engine.travel_session.min_active_cats += 1,
+            "travel_refresh_ad_btn" | "travel_refresh_free_btn" => {
+                engine.travel_session.consecutive_empty_refreshes += 1;
+                engine.travel_session.total_refreshes += 1;
+            }
+            _ => {}
+        }
         if self.action.kind == ActionKind::ClickBackdrop
             && matches!(
                 self.action.id,
                 "travel_select_marker" | "travel_list_marker"
             )
         {
+            engine.travel_session = TravelSession::default();
             engine.sidebar_reopen_at.insert(
                 TRAVEL_ENTRY,
                 finished_at.max(self.observed_at) + TRAVEL_BACKOFF,
@@ -501,7 +520,16 @@ impl PlannedAction {
 }
 
 #[derive(Debug, Default)]
+struct TravelSession {
+    min_active_cats: u32,
+    consecutive_empty_refreshes: u8,
+    total_refreshes: u8,
+    depart_attempts_without_select: u8,
+}
+
+#[derive(Debug, Default)]
 pub struct AutomationEngine {
+    travel_session: TravelSession,
     next_wake_at: Option<Instant>,
     outstanding: Option<u64>,
     pending: Option<PendingFollowUp>,
@@ -526,6 +554,7 @@ impl AutomationEngine {
 
     /// Call on pause, window replacement or configuration reload. Keep HUD cooldowns.
     pub fn reset_context(&mut self) {
+        self.travel_session = TravelSession::default();
         self.next_wake_at = None;
         self.outstanding = None;
         self.pending = None;
@@ -597,6 +626,7 @@ impl AutomationEngine {
             chrome_known,
             previous_notice: self.last_notice,
             current_notice: None,
+            travel_page_visible: false,
             task_page_visible: false,
             orphan_child: None,
             sidebar_failure: None,
@@ -624,6 +654,9 @@ impl AutomationEngine {
             }
             Ok(action) => action,
         };
+        if !v.travel_page_visible && !v.orphan_child.is_some_and(|id| id.starts_with("travel_")) {
+            self.travel_session = TravelSession::default();
+        }
         self.last_notice = v.current_notice;
         self.last_orphan = v.orphan_child;
         // A rejected action on a different screen cannot revive a previous visit.
@@ -715,6 +748,7 @@ impl AutomationEngine {
             actions: 0,
             closes: 0,
             quick_attempts: 0,
+            travel_confirmed: false,
             switched: false,
             warned_backdrop: false,
         })
@@ -781,7 +815,11 @@ impl AutomationEngine {
         } else {
             let photo = matches!(panel, "camera_preview" | "share_success");
             let regions = [(3, 4, 4, 2), (92, 4, 4, 2), (3, 91, 6, 4), (90, 91, 6, 4)];
-            let mut candidates = regions.into_iter().take(if photo { 2 } else { 4 });
+            // Inside the travel panel but clear of its story button, artwork and reward card.
+            let sky = (panel == "travel_reward_popup").then_some((39, 25, 8, 4));
+            let mut candidates =
+                sky.into_iter()
+                    .chain(regions.into_iter().take(if photo { 2 } else { 4 }));
             let Some(a) = candidates.find_map(|(x, y, w, h)| {
                 if x == 92 && !v.chrome_known {
                     return None;
@@ -888,12 +926,12 @@ impl AutomationEngine {
             );
         }
         for marker in TRAVEL_PAGES {
-            if let Some(hit) = v.hit(marker)? {
+            if v.visible(marker)? {
                 self.pending = None;
                 if !enabled(v.c, TRAVEL_ENTRY) {
                     return Ok(None);
                 }
-                return self.travel(v, marker, hit, true);
+                return self.travel(v, marker, true);
             }
         }
         // These are interactive pages, not translucent HUD overlays. Never aim at a
@@ -1162,7 +1200,7 @@ impl AutomationEngine {
             ("task_claim", "task_marker / achievement_marker"),
             ("mail_claim_all", "mail_marker"),
         ] {
-            if let Some(hit) = v.hit(child)? {
+            if v.visible(child)? {
                 if child.starts_with("travel_")
                     && enabled(v.c, TRAVEL_ENTRY)
                     && !self
@@ -1173,7 +1211,7 @@ impl AutomationEngine {
                         .is_some_and(|s| ocr::travel_title(&s))
                 {
                     self.pending = None;
-                    return self.travel(v, owners, hit, false);
+                    return self.travel(v, owners, false);
                 }
                 if self.last_orphan != Some(child) {
                     v.notice(
@@ -1300,15 +1338,21 @@ impl AutomationEngine {
         &mut self,
         v: &mut View<'_, D>,
         marker: &'static str,
-        hit: Detection,
         can_dismiss: bool,
     ) -> Result<Option<Action>> {
+        v.travel_page_visible = true;
+        if marker == "travel_select_marker" {
+            self.travel_session.depart_attempts_without_select = 0;
+        }
         let p = *self.open_panel(marker, v.now);
         if marker == "travel_reward_popup" {
-            if v.wait_until(p.started + Duration::from_millis(500)) {
+            if p.closes >= 3
+                || p.exhausted(v.now)
+                || v.wait_until(p.started + Duration::from_millis(500))
+            {
                 return Ok(None);
             }
-            return Ok(self.panel_click(v, marker, marker, hit));
+            return Ok(self.dismiss(v, marker, None));
         }
         if !p.settled(v, PANEL_SETTLE) {
             return Ok(None);
@@ -1317,6 +1361,9 @@ impl AutomationEngine {
             return Ok(can_dismiss.then(|| self.dismiss(v, marker, None)).flatten());
         }
         if marker == "travel_select_marker" {
+            if p.travel_confirmed {
+                return Ok(None);
+            }
             let selected = v.visible("travel_selected_cancel")?;
             if !selected && p.quick_attempts >= 2 {
                 return Ok(can_dismiss.then(|| self.dismiss(v, marker, None)).flatten());
@@ -1329,8 +1376,9 @@ impl AutomationEngine {
             if let Some(hit) = v.hit(button)? {
                 let action = self.panel_click(v, marker, button, hit);
                 if action.is_some() {
-                    self.open_panel(marker, v.now).quick_attempts =
-                        if selected { 0 } else { p.quick_attempts + 1 };
+                    let panel = self.open_panel(marker, v.now);
+                    panel.travel_confirmed = selected;
+                    panel.quick_attempts = if selected { 0 } else { p.quick_attempts + 1 };
                 }
                 return Ok(action);
             }
@@ -1343,9 +1391,29 @@ impl AutomationEngine {
             .get(TRAVEL_ENTRY)
             .is_some_and(|at| v.now < *at);
         if !travel_exhausted {
-            for button in ["travel_claim_btn", "travel_depart_btn"] {
-                if let Some(hit) = v.hit(button)? {
-                    return Ok(self.panel_click(v, marker, button, hit));
+            if let Some(hit) = v.hit("travel_claim_btn")? {
+                return Ok(self.panel_click(v, marker, "travel_claim_btn", hit));
+            }
+            let visible = u32::try_from(v.count("travel_in_progress")?).unwrap_or(u32::MAX);
+            let session = &mut self.travel_session;
+            session.min_active_cats = session.min_active_cats.max(visible);
+            let target = v.c.tasks.travel_max_cats;
+            if session.min_active_cats < target {
+                if let Some(hit) = v.hit("travel_depart_btn")? {
+                    session.consecutive_empty_refreshes = 0;
+                    if session.depart_attempts_without_select < 2 {
+                        return Ok(self.panel_click(v, marker, "travel_depart_btn", hit));
+                    }
+                } else if session.consecutive_empty_refreshes == 0
+                    && u32::from(session.total_refreshes) < target
+                {
+                    for button in ["travel_refresh_ad_btn", "travel_refresh_free_btn"] {
+                        if (button != "travel_refresh_ad_btn" || v.c.privileges.ad_free_pass)
+                            && let Some(hit) = v.hit(button)?
+                        {
+                            return Ok(self.panel_click(v, marker, button, hit));
+                        }
+                    }
                 }
             }
         }
@@ -1857,6 +1925,129 @@ mod tests {
         backdrop(r.action(4000, &["travel_list_marker"])?);
         assert_eq!(r.tick(303999, &[TRAVEL_ENTRY])?, None);
         assert_eq!(r.action(304000, &[TRAVEL_ENTRY])?.id, TRAVEL_ENTRY);
+        Ok(())
+    }
+
+    #[test]
+    fn travel_reward_uses_dark_backdrop_and_limits_retries() -> Result<()> {
+        let mut r = Rig::default();
+        let layer = ["travel_reward_popup"];
+        // The sky is bright in this synthetic frame, while the corners remain shaded.
+        for y in 230..280 {
+            let offset = (y * r.frame.width) as usize;
+            r.frame.gray[offset + 196..offset + 260].fill(220);
+        }
+        assert_eq!(r.tick(0, &layer)?, None);
+        assert_eq!(r.tick(499, &layer)?, None);
+        for ms in [500, 1700, 2900] {
+            backdrop(r.action(ms, &layer)?);
+            assert_eq!(r.tick(ms + 1199, &layer)?, None);
+        }
+        assert_eq!(r.tick(4100, &layer)?, None);
+        r.engine.reset_context();
+        assert_eq!(r.tick(5000, &layer)?, None);
+        assert_eq!(r.tick(40_000, &layer)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn travel_refreshes_partial_lists_and_caps_failed_departures() -> Result<()> {
+        const PARTIAL: &[&str] = &[
+            "travel_list_marker",
+            "travel_in_progress",
+            "travel_refresh_free_btn",
+        ];
+        const DEPART: &[&str] = &["travel_list_marker", "travel_depart_btn"];
+        let mut r = Rig::default();
+        assert_eq!(r.action(0, PARTIAL)?.id, "travel_refresh_free_btn");
+        backdrop(r.action(2000, PARTIAL)?);
+        assert_eq!(r.tick(3000, &[TRAVEL_ENTRY])?, None);
+        assert_eq!(r.action(303000, DEPART)?.id, "travel_depart_btn");
+        assert_eq!(r.action(305000, DEPART)?.id, "travel_depart_btn");
+        backdrop(r.action(307000, DEPART)?);
+        Ok(())
+    }
+
+    #[test]
+    fn travel_session_counts_confirmations_beyond_three_visible_rows() -> Result<()> {
+        let mut r = Rig::default();
+        r.c.tasks.travel_max_cats = 5;
+        let available = [
+            "travel_list_marker",
+            "travel_in_progress",
+            "travel_depart_btn",
+        ];
+        let confirm = [
+            "travel_select_marker",
+            "travel_selected_cancel",
+            "travel_confirm_btn",
+        ];
+        let refresh = ["travel_list_marker", "travel_refresh_free_btn"];
+        for i in 0..4 {
+            let ms = i * 6000;
+            assert_eq!(r.action(ms, &available)?.id, "travel_depart_btn");
+            assert_eq!(r.action(ms + 1000, &confirm)?.id, "travel_confirm_btn");
+            assert_eq!(r.tick(ms + 2000, &confirm)?, None);
+            if i < 3 {
+                assert_eq!(r.action(ms + 3000, &refresh)?.id, "travel_refresh_free_btn");
+            }
+        }
+        assert_eq!(r.engine.travel_session.min_active_cats, 5);
+        backdrop(r.action(24000, &available)?);
+        assert_eq!(r.engine.travel_session.min_active_cats, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn travel_observations_survive_rejected_input_but_click_counters_do_not() -> Result<()> {
+        let mut r = Rig::default();
+        let list = [
+            "travel_list_marker",
+            "travel_in_progress",
+            "travel_refresh_ad_btn",
+            "travel_refresh_free_btn",
+        ];
+        r.grant();
+        let mut screen = Screen {
+            visible: &list,
+            gated: Some("travel_refresh_ad_btn"),
+            broken: None,
+        };
+        let plan = r
+            .engine
+            .plan(&r.c, &r.frame, &mut screen, r.start, true)?
+            .ok_or_else(|| AppError::Input("missing refresh".into()))?;
+        assert_eq!(plan.action().id, "travel_refresh_ad_btn");
+        assert!(
+            r.engine
+                .finish_at(plan, Err(AppError::Input("rejected".into())), r.start)
+                .is_err()
+        );
+        assert_eq!(r.engine.travel_session.min_active_cats, 1);
+        assert_eq!(r.engine.travel_session.total_refreshes, 0);
+        assert_eq!(r.action(1000, &list)?.id, "travel_refresh_ad_btn");
+        assert_eq!(r.engine.travel_session.total_refreshes, 1);
+        assert_eq!(r.tick(2000, &[])?, None);
+        assert_eq!(r.engine.travel_session.total_refreshes, 0);
+        assert_eq!(r.engine.travel_session.min_active_cats, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn travel_visit_stops_at_total_refresh_budget() -> Result<()> {
+        let mut r = Rig::default();
+        r.c.tasks.travel_max_cats = 2;
+        let refresh = ["travel_list_marker", "travel_refresh_free_btn"];
+        for ms in [0, 6000] {
+            assert_eq!(r.action(ms, &refresh)?.id, "travel_refresh_free_btn");
+            assert_eq!(
+                r.action(ms + 2000, &["travel_list_marker", "travel_depart_btn"])?
+                    .id,
+                "travel_depart_btn"
+            );
+            assert_eq!(r.tick(ms + 4000, &["travel_select_marker"])?, None);
+        }
+        backdrop(r.action(12000, &refresh)?);
         Ok(())
     }
 

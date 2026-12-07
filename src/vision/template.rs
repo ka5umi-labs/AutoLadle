@@ -28,6 +28,9 @@ const REQUIRED: &[&str] = &[
     "travel_list_marker",
     "travel_claim_btn",
     "travel_depart_btn",
+    "travel_refresh_ad_btn",
+    "travel_refresh_free_btn",
+    "travel_in_progress",
     "travel_reward_popup",
     "travel_select_marker",
     "travel_quick_select",
@@ -562,6 +565,38 @@ impl TemplateCache {
     pub fn detect(&self, id: &str, frame: &FrameBuffer) -> Option<Rect> {
         self.detect_scored(id, frame).map(|(r, _score)| r)
     }
+    /// Count distinct rows in a button column. Suppress the entire vertical band of
+    /// each hit across all template scales, then search above and below it.
+    pub fn count(&self, id: &str, frame: &FrameBuffer) -> usize {
+        if self.size != Some((frame.width, frame.height)) || !frame.valid() {
+            return 0;
+        }
+        let Some((entry, region)) = self.entries.get(id).and_then(|e| Some((e, e.region?))) else {
+            return 0;
+        };
+        let mut regions = vec![region];
+        let mut count = 0;
+        while let Some(area) = regions.pop() {
+            if let Some((hit, _)) = self.static_match(entry, frame, area) {
+                count += 1;
+                let bottom = hit.y + hit.height;
+                if hit.y > area.y {
+                    regions.push(Rect {
+                        height: hit.y - area.y,
+                        ..area
+                    });
+                }
+                if bottom < area.y + area.height {
+                    regions.push(Rect {
+                        y: bottom,
+                        height: area.y + area.height - bottom,
+                        ..area
+                    });
+                }
+            }
+        }
+        count
+    }
     /// Prefer the highest accepted full-resolution ZNCC. A butterfly identified
     /// by its binary wing-and-pulse rule has an acceptance score of 1.0.
     pub fn detect_scored(&self, id: &str, frame: &FrameBuffer) -> Option<(Rect, f64)> {
@@ -585,7 +620,7 @@ impl TemplateCache {
 
     fn static_match(&self, e: &Entry, frame: &FrameBuffer, region: Rect) -> Option<(Rect, f64)> {
         let color = e.spec.min_saturation > 0. || e.spec.color_filter.is_some();
-        if e.miss.borrow().unchanged(frame, region, color) {
+        if e.region == Some(region) && e.miss.borrow().unchanged(frame, region, color) {
             return None;
         }
         let mut half = self.half.borrow_mut();
@@ -627,7 +662,9 @@ impl TemplateCache {
             }
         }
         let Some((index, r)) = best else {
-            e.miss.borrow_mut().record(frame, region, color);
+            if e.region == Some(region) {
+                e.miss.borrow_mut().record(frame, region, color);
+            }
             return None;
         };
         e.locked.set(Some(index));

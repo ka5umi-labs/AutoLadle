@@ -28,6 +28,8 @@ daily_mission = true
 achievement = true
 mail_or_gift = true
 travel_agency = true
+# 同时旅行的小猫目标数，可设为 1 到 10。
+travel_max_cats = 3
 
 [random_events]
 hot_air_balloon = true

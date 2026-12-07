@@ -151,6 +151,17 @@ impl<F: Fn()> Output<F> {
             tracing::warn!("界面事件接收端已断开");
         }
     }
+    fn info(&self, text: String) {
+        tracing::info!("{text}");
+        self.emit(Event::Log {
+            warning: false,
+            text,
+        });
+    }
+    fn window(&self, text: String) {
+        tracing::info!("{}", text.replace('\n', "  ·  "));
+        self.emit(Event::Window(text));
+    }
     fn warn(&self, text: String) {
         tracing::warn!("{text}");
         self.emit(Event::Log {
@@ -175,10 +186,13 @@ impl<F: Fn()> VisionDetector for Detector<'_, F> {
         self.ocr.read(frame, roi)
     }
     fn notice(&mut self, message: &str) {
-        self.output.emit(Event::Log {
-            warning: false,
-            text: message.to_owned(),
-        });
+        self.output.info(message.to_owned());
+    }
+    fn count(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<usize> {
+        if self.cancel.load(SeqCst) {
+            return Err(AppError::Platform("扫描已被控制命令中断".into()));
+        }
+        Ok(self.cache.count(id, frame))
     }
     fn detect(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
         if self.cancel.load(SeqCst) {
@@ -393,10 +407,10 @@ impl<F: Fn()> Input<'_, F> {
             HoldEnd::Probe => reason.unwrap_or("画面探测要求松开"),
             HoldEnd::Limit => "达到安全长按上限 45 秒",
         };
-        self.output.emit(Event::Log {
-            warning: false,
-            text: format!("{} release_reason={why}", delivered(action, receipt, 1, 1)),
-        });
+        self.output.info(format!(
+            "{} release_reason={why}",
+            delivered(action, receipt, 1, 1)
+        ));
         self.rescan = end == HoldEnd::Probe;
         Ok(())
     }
@@ -446,13 +460,10 @@ impl<F: Fn()> Input<'_, F> {
             RapidEnd::Probe => reason,
         };
         let last = receipt.last;
-        self.output.emit(Event::Log {
-            warning:false,
-            text:format!(
-                "系统已提交 id=collect_dishes type=RapidTap taps={} client=({}, {}) last_hold_ms={} stop_reason={stop}",
-                receipt.taps,last.client_x,last.client_y,last.hold_ms
-            ),
-        });
+        self.output.info(format!(
+            "系统已提交 id=collect_dishes type=RapidTap taps={} client=({}, {}) last_hold_ms={} stop_reason={stop}",
+            receipt.taps, last.client_x, last.client_y, last.hold_ms
+        ));
         // After the last group, do a full scan instead of a sale-only probe. The
         // sale cooldown starts at release, leaving the next action to other work.
         self.rescan = true;
@@ -580,13 +591,10 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                         Ok(!visible("cat_feed_marker")? && visible("cat_play_drag_marker")?)
                     },
                 )?;
-                self.output.emit(Event::Log {
-                    warning: false,
-                    text: format!(
-                        "{} release_reason={end:?}",
-                        delivered(action, receipt, 1, 1)
-                    ),
-                });
+                self.output.info(format!(
+                    "{} release_reason={end:?}",
+                    delivered(action, receipt, 1, 1)
+                ));
                 self.rescan = true;
                 return Ok(());
             }
@@ -614,10 +622,7 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
             .map_err(|e| context(e, x, y))?;
             // Emit once per delivered down/up pair. Earlier taps in an interrupted burst
             // remain visible; no success event is manufactured for the failed tap.
-            self.output.emit(Event::Log {
-                warning: false,
-                text: delivered(action, receipt, tap, n),
-            });
+            self.output.info(delivered(action, receipt, tap, n));
         }
         Ok(())
     }
@@ -713,15 +718,15 @@ impl Worker {
         self.engine.reset_context();
         self.schedule.reset(Instant::now());
         out.emit(Event::Running(value));
-        out.emit(Event::Log {
-            warning: false,
-            text: if value {
-                "引擎已启动"
-            } else {
-                "引擎已暂停"
-            }
-            .into(),
-        });
+        let state = if value {
+            "引擎已启动"
+        } else {
+            "引擎已暂停"
+        };
+        out.info(format!(
+            "{state} scans={} actions={}",
+            self.scans, self.actions
+        ));
     }
     fn window(&mut self, out: &Output<impl Fn()>, force: bool) -> Result<WindowInfo> {
         let found = WindowLocator::locate(&self.config.window);
@@ -731,7 +736,7 @@ impl Worker {
                 self.engine.reset_context();
                 self.last_chrome = None;
                 if self.last_window.take().is_some() || force {
-                    out.emit(Event::Window(format!("未锁定窗口：{e}")));
+                    out.window(format!("未锁定窗口：{e}"));
                 }
                 return Err(e);
             }
@@ -750,7 +755,7 @@ impl Worker {
             self.last_chrome = None;
         }
         if force || self.last_window != Some(key) {
-            out.emit(Event::Window(format!(
+            out.window(format!(
                 "{}  ·  {}  ·  PID {}\n客户区 {} × {} px  ·  DPI {} ({:.0}%)  ·  {}",
                 w.title,
                 w.process_name,
@@ -766,7 +771,7 @@ impl Worker {
                 } else {
                     "后台"
                 }
-            )));
+            ));
             self.last_window = Some(key);
         }
         Ok(w)
@@ -799,13 +804,10 @@ impl Worker {
         if self.last_chrome != Some(chrome_top_px) {
             self.engine.reset_context();
             self.last_chrome = Some(chrome_top_px);
-            out.emit(Event::Log {
-                warning: false,
-                text: format!(
-                    "游戏画布 {} × {}；chrome_top_px = {chrome_top_px}",
-                    frame.width, frame.height
-                ),
-            });
+            out.info(format!(
+                "游戏画布 {} × {}；chrome_top_px = {chrome_top_px}",
+                frame.width, frame.height
+            ));
         }
         cache.prepare(frame.width, frame.height)?;
         // No negative inference from a missing mandatory reward detector.
@@ -894,8 +896,13 @@ impl Worker {
         };
         let mut binding = bind(&self.config.hotkeys);
         let mut due = Instant::now();
+        let mut heartbeat = Instant::now();
         let mut failures = 0u32;
         loop {
+            if self.running && heartbeat.elapsed() >= Duration::from_secs(30) {
+                tracing::info!(scans = self.scans, actions = self.actions, "引擎心跳");
+                heartbeat = Instant::now();
+            }
             let message = if self.running {
                 rx.recv_timeout(due.saturating_duration_since(Instant::now()))
             } else {
@@ -937,7 +944,10 @@ impl Worker {
                             Err(e) => {
                                 failures = failures.saturating_add(1);
                                 let secs = 1u64 << failures.min(4);
-                                out.warn(format!("{e}；{secs} 秒后重试"));
+                                out.warn(format!(
+                                    "{e}；{secs} 秒后重试 scans={} actions={}",
+                                    self.scans, self.actions
+                                ));
                                 Duration::from_secs(secs)
                             }
                         };
@@ -947,6 +957,9 @@ impl Worker {
                 Ok(cmd) => {
                     if cmd.interrupts() {
                         control.signals.pending.fetch_sub(1, SeqCst);
+                    }
+                    if !self.running {
+                        heartbeat = Instant::now();
                     }
                     match cmd {
                         Command::Exit => break,
@@ -978,10 +991,7 @@ impl Worker {
                                 self.reload(out);
                                 self.last_window = None;
                                 self.schedule.reset(Instant::now());
-                                out.emit(Event::Log {
-                                    warning: false,
-                                    text: "已应用配置快照".into(),
-                                });
+                                out.info("已应用配置快照".into());
                             }
                         }
                     }
@@ -990,6 +1000,7 @@ impl Worker {
                 }
             }
         }
+        tracing::info!(scans = self.scans, actions = self.actions, "引擎已退出");
     }
 }
 #[cfg(test)]
