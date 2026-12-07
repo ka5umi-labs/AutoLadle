@@ -1,4 +1,6 @@
 //! Colour evidence from an already held upgrade control on the cropped game canvas.
+use std::time::{Duration, Instant};
+
 use super::{FrameBuffer, pixel_count, roi::Rect};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -85,6 +87,53 @@ pub(crate) fn recipe_appearance(frame: &FrameBuffer, held_bounds: Rect) -> Recip
         RecipeAppearance::Grey
     } else {
         RecipeAppearance::Unknown
+    }
+}
+
+/// Observe the opaque icon and price, plus only the white numeral strokes above
+/// the card. Sampling scenery or the neighbouring BONUS animation masks idle holds.
+#[derive(Default)]
+pub(crate) struct FacilityProgress {
+    baseline: Option<([u8; 224 + 144], Instant)>,
+}
+impl FacilityProgress {
+    pub(crate) fn stalled(&mut self, frame: &FrameBuffer, now: Instant) -> bool {
+        if !frame.valid() {
+            self.baseline = None;
+            return false;
+        }
+        let scale = (f64::from(frame.width) / 522.).min(f64::from(frame.height) / 930.);
+        let index = |x: usize, bottom: usize| {
+            let x = (scale * x as f64) as usize;
+            let bottom = (scale * bottom as f64) as usize;
+            (frame.height as usize - 1 - bottom) * frame.width as usize + x
+        };
+        let mut samples = [0; 224 + 144];
+        let (body, level) = samples.split_at_mut(224);
+        for (i, sample) in body.iter_mut().enumerate() {
+            *sample = frame.gray[index(24 + (i % 14) * 3, 116 + (i / 14) * 3)];
+        }
+        let rgba = frame.rgba.as_chunks::<4>().0;
+        for (i, sample) in level.iter_mut().enumerate() {
+            let [r, g, b, _] = rgba[index(43 + (i % 24) * 2, 179 + (i / 24) * 2)];
+            let min = r.min(g).min(b);
+            if min >= 228 && r.max(g).max(b) - min <= 16 {
+                *sample = 255;
+            }
+        }
+        let (baseline, changed) = self.baseline.get_or_insert((samples, now));
+        if samples
+            .iter()
+            .zip(baseline.iter())
+            .filter(|(a, b)| a.abs_diff(**b) >= 14)
+            .take(3)
+            .count()
+            == 3
+        {
+            *baseline = samples;
+            *changed = now;
+        }
+        now.saturating_duration_since(*changed) >= Duration::from_secs(3)
     }
 }
 
@@ -211,6 +260,51 @@ mod tests {
     fn game(path: &Path) -> image::ImageResult<RgbaImage> {
         let raw = image::open(path)?.into_rgba8();
         Ok(imageops::crop_imm(&raw, 0, 55, raw.width(), raw.height() - 55).to_image())
+    }
+
+    #[test]
+    fn facility_probe_keeps_a_flashing_card_and_releases_static_interior() {
+        let mut f = frame(RgbaImage::from_pixel(522, 930, Rgba([120, 150, 110, 255])));
+        assert!(f.refresh_gray());
+        let start = Instant::now();
+        let mut probe = FacilityProgress::default();
+        for sec in 0..=18 {
+            // Flashes inside the card at two-second intervals throughout a long upgrade.
+            for y in 780..783 {
+                f.gray[y * 522 + 24..y * 522 + 64].fill(if sec % 4 < 2 { 230 } else { 130 });
+            }
+            assert!(!probe.stalled(&f, start + Duration::from_secs(sec)));
+        }
+        // A level change alone also restarts the timer while the price stays put.
+        f.rgba[(750 * 522 + 43) * 4..(750 * 522 + 64) * 4].fill(255);
+        assert!(!probe.stalled(&f, start + Duration::from_secs(20)));
+        f.gray[..522 * 700].fill(250);
+        assert!(probe.stalled(&f, start + Duration::from_secs(23)));
+    }
+
+    #[test]
+    fn six_recorded_static_cards_release_after_three_seconds() -> TestResult {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("diagnostics/incidents");
+        for time in ["164714", "164852", "164950", "165344", "165657", "170004"] {
+            let dir = root.join(format!("20261207-{time}-hold-limit"));
+            if !dir.try_exists()? {
+                continue;
+            }
+            let mut probe = FacilityProgress::default();
+            let start = Instant::now();
+            let events = crate::diagnostics::read_timeline(&dir.join("events.jsonl"))?;
+            let mut stopped = false;
+            for event in &events {
+                let elapsed = event.elapsed_ms - events[0].elapsed_ms;
+                let im = image::open(dir.join(event.image.as_ref().ok_or("missing image")?))?;
+                let mut f = frame(im.into_rgba8());
+                assert!(f.refresh_gray());
+                stopped = probe.stalled(&f, start + Duration::from_millis(elapsed));
+                assert_eq!(stopped, elapsed >= 3000, "{time} at {elapsed} ms");
+            }
+            assert!(stopped, "{time}");
+        }
+        Ok(())
     }
 
     #[test]

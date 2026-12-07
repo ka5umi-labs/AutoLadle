@@ -14,7 +14,7 @@ use crate::{
     error::{AppError, Result},
     vision::{
         FrameBuffer,
-        cat_play::{Axis, gesture},
+        cat_play::{Axis, DRAG_LIMIT, gesture},
         ocr::{self, Title},
         roi::{Rect, first_dish_slot, safe_scene},
     },
@@ -87,6 +87,9 @@ const SIDEBAR_BACKOFF: Duration = Duration::from_secs(45);
 const MAX_SCENE_TAPS: u8 = 3;
 const FOLLOW_TTL: Duration = Duration::from_secs(10);
 const PANEL_TTL: Duration = Duration::from_secs(35);
+const DRAG_ATTEMPTS: u8 = 3;
+// Reserve a full attempt at dispatch, including for the last retry.
+const DRAG_PANEL_BUDGET: Duration = Duration::from_secs(55);
 const CLOSE_INTERVAL: Duration = Duration::from_millis(1200);
 const OFFLINE_ENTRY: &str = "offline_reward_entry";
 const OFFLINE_ENTRY_WAIT: Duration = Duration::from_secs(2);
@@ -253,6 +256,7 @@ struct Panel {
     travel_confirmed: bool,
     switched: bool,
     warned_backdrop: bool,
+    warned_drag: bool,
 }
 impl Panel {
     fn settled<D: ?Sized>(&self, v: &View<'_, D>, delay: Duration) -> bool {
@@ -529,6 +533,14 @@ struct TravelSession {
     depart_attempts_without_select: u8,
 }
 
+/// On a recently observed absent-to-visible transition, let the sidebar slide
+/// finish before dispatch. A fresh full scan must authorize the click.
+#[derive(Debug, Copy, Clone)]
+enum SnailEntryObservation {
+    Absent(Instant),
+    SettlingUntil(Instant),
+}
+
 #[derive(Debug, Default)]
 pub struct AutomationEngine {
     diagnostic_notices: Vec<String>,
@@ -539,6 +551,7 @@ pub struct AutomationEngine {
     panel: Option<Panel>,
     task_claimed: bool,
     daily_reopen_at: Option<Instant>,
+    snail_entry: Option<SnailEntryObservation>,
     sidebar_reopen_at: HashMap<&'static str, Instant>,
     history: HashMap<&'static str, Instant>,
     last_notice: Option<EpisodeNotice>,
@@ -575,6 +588,7 @@ impl AutomationEngine {
         self.panel = None;
         self.last_notice = None;
         self.last_orphan = None;
+        self.snail_entry = None;
         self.task_claimed = false;
     }
 
@@ -744,7 +758,17 @@ impl AutomationEngine {
             return Err(AppError::Input("动作计划已失效或不属于当前引擎".into()));
         }
         self.outstanding = None;
-        result?;
+        if let Err(error) = result {
+            // A drag may have moved the toy before external interruption. Charge
+            // this attempt, keep its episode deadline and re-observe after release.
+            if matches!(plan.action.kind, ActionKind::DragOscillate { .. }) {
+                self.panel = plan.panel;
+                if let Some(panel) = &mut self.panel {
+                    panel.last = Some(finished_at.max(plan.observed_at));
+                }
+            }
+            return Err(error);
+        }
         Ok(Some(plan.commit(self, finished_at)))
     }
     fn gate(&mut self, c: &AppConfig, id: &'static str, requires: bool) -> bool {
@@ -774,6 +798,7 @@ impl AutomationEngine {
             travel_confirmed: false,
             switched: false,
             warned_backdrop: false,
+            warned_drag: false,
         })
     }
     fn action<D: ?Sized>(
@@ -971,10 +996,10 @@ impl AutomationEngine {
                 }
                 v.current_notice = Some(EpisodeNotice::Play);
                 let p = self.open_panel(marker, v.now);
-                if p.actions >= 3 || p.exhausted(v.now) || !p.settled(v, PANEL_SETTLE) {
-                    return Ok(None);
-                }
                 if marker == "cat_play_marker" {
+                    if p.actions >= 3 || p.exhausted(v.now) || !p.settled(v, PANEL_SETTLE) {
+                        return Ok(None);
+                    }
                     return Ok(self.panel_region(
                         v,
                         marker,
@@ -982,7 +1007,16 @@ impl AutomationEngine {
                         v.region(48, 60, 3, 2),
                     ));
                 }
-                if v.now.saturating_duration_since(p.started) >= Duration::from_secs(15) {
+                if p.actions >= DRAG_ATTEMPTS
+                    || v.now.saturating_duration_since(p.started) + DRAG_LIMIT > DRAG_PANEL_BUDGET
+                {
+                    if !p.warned_drag {
+                        p.warned_drag = true;
+                        v.notice(marker, "拖动次数或时间已达上限，请手动完成猫咪玩耍");
+                    }
+                    return Ok(None);
+                }
+                if !p.settled(v, PANEL_SETTLE) {
                     return Ok(None);
                 }
                 let Some(g) = gesture(v.frame) else {
@@ -1360,6 +1394,11 @@ impl AutomationEngine {
             if let Some(action) = self.hud_action(v, id)? {
                 return Ok(Some(action));
             }
+            if id == "event_snail"
+                && matches!(self.snail_entry, Some(SnailEntryObservation::SettlingUntil(at)) if v.now < at)
+            {
+                return Ok(None);
+            }
         }
         Ok(None)
     }
@@ -1462,8 +1501,26 @@ impl AutomationEngine {
             return Ok(None);
         }
         let Some(hit) = v.hit(id)? else {
+            if id == "event_snail" {
+                self.snail_entry = Some(SnailEntryObservation::Absent(v.now));
+            }
             return Ok(None);
         };
+        if id == "event_snail" {
+            if let Some(SnailEntryObservation::Absent(last)) = self.snail_entry
+                && v.now.saturating_duration_since(last) <= Duration::from_secs(2)
+            {
+                self.snail_entry = Some(SnailEntryObservation::SettlingUntil(
+                    v.now + Duration::from_millis(180),
+                ));
+            }
+            if let Some(SnailEntryObservation::SettlingUntil(at)) = self.snail_entry
+                && v.wait_until(at)
+            {
+                return Ok(None);
+            }
+            self.snail_entry = None;
+        }
         if !self.gate(v.c, id, hit.requires_ad_free) {
             return Ok(None);
         }
@@ -2150,6 +2207,75 @@ mod tests {
                 )?
                 .ok_or_else(|| AppError::Input(format!("expected a plan for {visible:?}")))
         }
+    }
+
+    #[test]
+    fn drag_regrabs_after_full_limit_or_interruption_and_stops_after_three() -> Result<()> {
+        let mut r = Rig::default();
+        r.frame.rgba = vec![255; r.frame.gray.len() * 4];
+        for y in 390..402 {
+            for x in 240..270 {
+                r.frame.rgba[(y * 522 + x) * 4..][..3].fill(120);
+            }
+        }
+        let drag = &["cat_play_drag_marker", "upgrade"];
+        for (attempt, start) in [0, 16_000, 32_000].into_iter().enumerate() {
+            let plan = r.plan(start, drag)?;
+            assert!(matches!(
+                plan.action().kind,
+                ActionKind::DragOscillate { .. }
+            ));
+            let release = start + 15_000;
+            let interrupted = attempt == 1;
+            let result = if interrupted {
+                Err(AppError::Input("pointer moved".into()))
+            } else {
+                Ok(())
+            };
+            assert_eq!(
+                r.engine
+                    .finish_at(plan, result, r.start + Duration::from_millis(release))
+                    .is_err(),
+                interrupted
+            );
+            assert!(r.tick(release + 200, drag)?.is_none());
+        }
+        assert!(r.tick(49_000, drag)?.is_none());
+        assert!(
+            r.engine
+                .panel
+                .is_some_and(|p| p.actions == 3 && p.warned_drag)
+        );
+        assert_eq!(
+            r.action(50_000, &["cat_feed_marker", "cat_feed_normal"])?
+                .id,
+            "cat_feed_normal"
+        );
+        r.engine.reset_context();
+        r.action(51_000, drag)?;
+        assert!(r.tick(96_000, drag)?.is_none());
+        assert!(
+            r.engine
+                .panel
+                .is_some_and(|p| p.actions == 1 && p.warned_drag)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn newly_appeared_snail_sidebar_is_rechecked_before_clicking() -> Result<()> {
+        let mut r = Rig::default();
+        r.grant();
+        assert!(r.tick(0, &[])?.is_none());
+        assert!(r.tick(1000, &["event_snail", "upgrade"])?.is_none());
+        assert_eq!(
+            r.engine.next_wake_at(),
+            Some(r.start + Duration::from_millis(1180))
+        );
+        assert_eq!(r.action(1180, &["upgrade"])?.id, "upgrade");
+        assert!(r.tick(1800, &["event_snail"])?.is_none());
+        assert_eq!(r.action(1980, &["event_snail"])?.id, "event_snail");
+        Ok(())
     }
 
     #[test]

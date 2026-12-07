@@ -4,7 +4,10 @@ use super::{
 };
 use crate::{
     error::Result,
-    vision::{cat_play::Axis, roi::Rect},
+    vision::{
+        cat_play::{Axis, DRAG_LIMIT},
+        roi::Rect,
+    },
 };
 use std::{
     sync::{
@@ -341,9 +344,15 @@ impl Win32InputController {
         with_probes(
             Duration::from_millis(300),
             || Duration::from_millis(300),
-            |poll| input.submit(Duration::from_secs(15), Some(axis), poll),
+            |poll| input.submit(DRAG_LIMIT, Some(axis), poll),
             should_continue,
         )
+        .map_err(|e| {
+            crate::error::AppError::Input(format!(
+                "type=DragOscillate axis={axis:?} target_client=({}, {}) release_reason={e}",
+                destination.x, destination.y
+            ))
+        })
     }
 }
 
@@ -355,7 +364,7 @@ fn rapid_timing(rng: &mut impl rand::Rng) -> (Duration, Duration) {
 }
 
 fn rapid_error(sent: u32, error: &crate::error::AppError) -> crate::error::AppError {
-    fail(format_args!("RapidTap sent={sent}: {error}"))
+    fail(format_args!("RapidTap sent={sent}: {}", error.detail()))
 }
 
 /// No movement after positioning. `down` gives the batch ownership of the
@@ -384,7 +393,12 @@ fn rapid_batch<Release: FnOnce() -> Result<()>>(
         let release = down()?;
         let pressed = now();
         let status: Result<()> = wait(pressed, hold);
-        release().map_err(|e| fail(format_args!("LEFTUP failed: {e}; press status={status:?}")))?;
+        release().map_err(|e| {
+            fail(format_args!(
+                "LEFTUP failed: {}; press status={status:?}",
+                e.detail()
+            ))
+        })?;
         let released = now();
         sent += 1;
         status?;
@@ -490,14 +504,18 @@ fn supervise_press(
     let hold_ms = u64::try_from(elapsed().as_millis()).unwrap_or(u64::MAX);
     if let Err(e) = released {
         return Err(fail(format_args!(
-            "LEFTUP failed: {e}; hold_ms={hold_ms}; stop={outcome:?}"
+            "LEFTUP failed: {}; hold_ms={hold_ms}; stop={outcome:?}",
+            e.detail()
         )));
     }
     outcome
         .map(|end| (hold_ms, end))
         .map_err(|e: crate::error::AppError| {
             tracing::warn!(hold_ms, "LEFTUP after interrupted press: {e}");
-            fail(format_args!("{e}; LEFTUP submitted, hold_ms={hold_ms}"))
+            fail(format_args!(
+                "{}; LEFTUP submitted, hold_ms={hold_ms}",
+                e.detail()
+            ))
         })
 }
 
@@ -646,8 +664,12 @@ impl InputAttempt<'_> {
             send(MOUSEEVENTF_LEFTDOWN, 0, 0)?;
             Ok((Pressed(true), Instant::now(), client, guard))
         };
-        let (mut pressed, started, (client_x, client_y), mut guard) =
-            begin().map_err(|e| fail(format_args!("LEFTDOWN not submitted, hold_ms=0: {e}")))?;
+        let (mut pressed, started, (client_x, client_y), mut guard) = begin().map_err(|e| {
+            fail(format_args!(
+                "LEFTDOWN not submitted, hold_ms=0: {}",
+                e.detail()
+            ))
+        })?;
         let (hold_ms, end) = supervise_press(
             limit,
             || {
@@ -896,6 +918,7 @@ mod tests {
                     .to_string();
                 assert!(reason.contains("Capture failed"));
                 assert!(reason.contains("hold_ms=5"));
+                assert_eq!(reason.matches("窗口或系统操作失败").count(), 1);
             } else {
                 assert_eq!(result?, (5, HoldEnd::Probe));
             }
@@ -903,7 +926,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn rapid_tap_already_cancelled_never_positions_or_probes() -> Result<()> {
+    fn rapid_tap_and_drag_already_cancelled_never_position_or_probe() -> Result<()> {
         let window = WindowInfo {
             hwnd: 0,
             pid: 0,
@@ -929,6 +952,17 @@ mod tests {
                 height: 1,
             },
         };
+        let drag = Win32InputController::drag_while(
+            destination,
+            Axis::Horizontal,
+            8,
+            &AtomicBool::new(true),
+            &window,
+            || Err(fail("Unexpected probe")),
+        );
+        assert!(
+            matches!(drag, Err(crate::error::AppError::Input(ref msg)) if msg.contains("Input cancelled") && msg.contains("DragOscillate") && msg.matches("窗口或系统操作失败").count() == 1)
+        );
         let result = Win32InputController::rapid_tap(
             destination,
             0,

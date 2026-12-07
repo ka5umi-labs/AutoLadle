@@ -1,4 +1,6 @@
 //! Toy and arrow geometry inside the striped room on the drag page.
+use std::time::{Duration, Instant};
+
 use super::{FrameBuffer, roi::Rect};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,9 +87,99 @@ pub(crate) fn gesture(frame: &FrameBuffer) -> Option<Gesture> {
     })
 }
 
+pub(crate) const DRAG_LIMIT: Duration = Duration::from_secs(15);
+
+/// Count the cyan fill on an interior row of the progress bar. The empty track
+/// is brown. Require the bar colours to account for most of the row so
+/// an unreadable bar falls back to the absolute drag limit.
+fn progress(frame: &FrameBuffer) -> Option<u32> {
+    if !frame.valid() {
+        return None;
+    }
+    let (w, h) = (frame.width, frame.height);
+    let y = h * 255 / 1000;
+    let mut fill = 0;
+    let mut track = 0;
+    let rgba = frame.rgba.as_chunks::<4>().0;
+    for x in w / 5..w * 4 / 5 {
+        let [r, g, b, _] = rgba[y as usize * w as usize + x as usize];
+        if r.abs_diff(159) <= 18 && g.abs_diff(201) <= 18 && b.abs_diff(212) <= 18 {
+            fill += 1;
+        } else if r.abs_diff(130) <= 18 && g.abs_diff(89) <= 18 && b.abs_diff(89) <= 18 {
+            track += 1;
+        }
+    }
+    (fill + track >= (w / 3).max(1)).then_some(fill)
+}
+
+#[derive(Default)]
+pub(crate) struct DragProgress {
+    best: Option<(u32, Instant)>,
+}
+impl DragProgress {
+    pub(crate) fn stalled(&mut self, frame: &FrameBuffer, now: Instant) -> bool {
+        let Some(fill) = progress(frame) else {
+            self.best = None;
+            return false;
+        };
+        let (best, changed) = self.best.get_or_insert((fill, now));
+        if fill >= best.saturating_add((frame.width / 250).max(1)) {
+            *best = fill;
+            *changed = now;
+        }
+        now.saturating_duration_since(*changed) >= Duration::from_secs(2)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drag_progress_releases_a_stalled_grab_and_tracks_continuous_fill() {
+        let mut f = FrameBuffer {
+            width: 500,
+            height: 900,
+            rgba: vec![255; 500 * 900 * 4],
+            gray: vec![255; 500 * 900],
+        };
+        let mut probe = DragProgress::default();
+        let start = Instant::now();
+        for sec in 0..=7 {
+            for x in 130..370 {
+                let i = (229 * 500 + x) * 4;
+                let rgb = if x < 130 + sec * 28 {
+                    [159, 201, 212]
+                } else {
+                    [130, 89, 89]
+                };
+                f.rgba[i..i + 3].copy_from_slice(&rgb);
+            }
+            assert_eq!(progress(&f), Some((sec * 28) as u32));
+            assert!(!probe.stalled(&f, start + Duration::from_secs(sec as u64)));
+        }
+        assert!(probe.stalled(&f, start + Duration::from_secs(9)));
+        f.rgba.fill(255);
+        assert!(!probe.stalled(&f, start + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn recorded_six_percent_bar_is_readable() -> Result<(), Box<dyn std::error::Error>> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("diagnostics/incidents/20261207-170235-stall/frames/f000000.png");
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        let im = image::open(path)?.into_rgba8();
+        let mut frame = FrameBuffer {
+            width: im.width(),
+            height: im.height(),
+            rgba: im.into_raw(),
+            gray: Vec::new(),
+        };
+        assert!(frame.refresh_gray());
+        assert!(progress(&frame).is_some_and(|fill| (13..=19).contains(&fill)));
+        Ok(())
+    }
     #[test]
     fn hidden_arrow_defaults_to_horizontal_and_vertical_cluster_changes_axis() {
         let mut f = FrameBuffer {

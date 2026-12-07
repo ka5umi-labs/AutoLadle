@@ -21,9 +21,10 @@ use crate::{
     },
     vision::{
         FrameBuffer,
+        cat_play::DragProgress,
         ocr::CachedText,
         template::TemplateCache,
-        upgrade::{RecipeAppearance, facility_card_or_flash, recipe_appearance},
+        upgrade::{FacilityProgress, RecipeAppearance, facility_card_or_flash, recipe_appearance},
     },
 };
 use std::{
@@ -512,6 +513,7 @@ impl<F: Fn()> Input<'_, F> {
             expected_canvas: initial,
             misses: 0,
         };
+        let mut progress = FacilityProgress::default();
         let mut reason = None;
         let (receipt, end) = Win32InputController::hold_while(
             destination,
@@ -540,6 +542,12 @@ impl<F: Fn()> Input<'_, F> {
                         self.diag.trace(),
                     )
                 })?;
+                if reason.is_none()
+                    && action.id == "upgrade"
+                    && progress.stalled(frame, Instant::now())
+                {
+                    reason = Some("设施卡片、价格及等级连续三秒无变化，松开后重新扫描");
+                }
                 Ok(reason.is_none())
             },
         )?;
@@ -743,6 +751,8 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                 1
             };
             if let ActionKind::DragOscillate { axis } = action.kind {
+                let mut progress = DragProgress::default();
+                let mut reason = "拖动页消失或已进入喂食页";
                 let (receipt, end) = Win32InputController::drag_while(
                     destination,
                     axis,
@@ -758,6 +768,7 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                             || frame.width != self.window.client_width
                             || frame.height.checked_add(top) != Some(self.window.client_height)
                         {
+                            reason = "游戏画布尺寸或微信白栏发生变化";
                             return Ok(false);
                         }
                         let mut visible = |id| {
@@ -769,14 +780,24 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                                 self.diag.trace(),
                             )
                         };
-                        Ok(!visible("cat_feed_marker")? && visible("cat_play_drag_marker")?)
+                        if visible("cat_feed_marker")? || !visible("cat_play_drag_marker")? {
+                            return Ok(false);
+                        }
+                        if progress.stalled(frame, Instant::now()) {
+                            reason = "拖动进度连续两秒未增加，松开后重新抓取玩具";
+                            return Ok(false);
+                        }
+                        Ok(true)
                     },
                 )?;
+                if end == HoldEnd::Limit {
+                    reason = "已达到单次拖动安全上限";
+                }
                 self.output.info(format!(
-                    "{} release_reason={end:?}",
+                    "{} release_reason={reason}",
                     delivered(action, receipt, 1, 1)
                 ));
-                receipt_trace(self.diag, receipt, 1, &format!("{end:?}"));
+                receipt_trace(self.diag, receipt, 1, reason);
                 self.rescan = true;
                 return Ok(());
             }

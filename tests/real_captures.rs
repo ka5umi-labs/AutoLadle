@@ -761,6 +761,13 @@ fn on_shelf_coin(n: u8, x: u32, y: u32) -> bool {
 }
 
 // Exact rectangles of the pictured controls, in the original uncropped client.
+fn facility_core(original: &FrameBuffer) -> BoxPx {
+    let scale = (f64::from(original.width) / 522.).min(f64::from(original.height) / 930.);
+    let px = |n: u32| (f64::from(n) * scale).round() as u32;
+    let bottom = original.height + TOP;
+    (px(24), bottom - px(164), px(66), bottom - px(119))
+}
+
 fn area(n: u8, l: &Label) -> BoxPx {
     match (n, l.id) {
         (FERRET_SERVE_START, "ferret_treasure") => (216, 850, 338, 932),
@@ -1022,6 +1029,7 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                 if matches!(
                     l.id,
                     "event_snail"
+                        | "upgrade"
                         | "recipe_upgrade_btn"
                         | "travel_entry"
                         | "recipe_book"
@@ -1036,6 +1044,7 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
                         | "mail_claim_all"
                 ) {
                     let bounds = match l.id {
+                        "upgrade" => facility_core(original),
                         "event_snail" if n <= 28 => (33, 369, 53, 381),
                         "event_snail" => (34, 388, 54, 401),
                         "ferret_treasure" => FERRET_FACE,
@@ -1407,6 +1416,8 @@ impl<'a> Flow<'a> {
             assert!(
                 if id == "camera_shutter" {
                     in_shutter_core(n, a.x, a.y + TOP)
+                } else if id == "upgrade" {
+                    inside(facility_core(&self.corpus.frames[&n]), a.x, a.y + TOP)
                 } else {
                     inside(area(n, l), a.x, a.y + TOP)
                 },
@@ -3244,6 +3255,109 @@ fn snail_detections_on_older_hud_and_cat_play_recording() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+// Incident PNGs are already cropped to the game canvas. As with captures/,
+// private recordings are optional in a clean checkout.
+fn incident_frame(incident: &str, n: u32) -> Result<Option<FrameBuffer>> {
+    let dir = Path::new(ROOT)
+        .join("diagnostics/incidents")
+        .join(format!("20261207-{incident}"));
+    if !dir.try_exists()? {
+        return Ok(None);
+    }
+    let im = image::open(dir.join(format!("frames/f{n:06}.png")))?.into_rgba8();
+    let mut frame = FrameBuffer {
+        width: im.width(),
+        height: im.height(),
+        rgba: im.into_raw(),
+        gray: vec![],
+    };
+    assert!(frame.refresh_gray());
+    Ok(Some(frame))
+}
+
+#[test]
+fn rainy_and_night_snail_bodies_and_sidebar_entry_during_camera_pan() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    // Interior of the foot and scarf in each of the three successive pan frames.
+    for (time, first_frame, cores) in [
+        ("165437", 17, [(325, 440), (276, 467), (274, 342)]),
+        ("165742", 17, [(253, 457), (265, 471), (266, 471)]),
+        ("165829", 17, [(268, 473), (267, 473), (268, 473)]),
+        ("165919", 15, [(244, 435), (264, 468), (265, 469)]),
+        ("170008", 17, [(265, 469), (267, 472), (268, 473)]),
+    ] {
+        for (i, (left, top)) in cores.into_iter().enumerate() {
+            let Some(f) =
+                incident_frame(&format!("{time}-sidebar-backoff"), first_frame + i as u32)?
+            else {
+                continue;
+            };
+            cache.prepare(f.width, f.height)?;
+            let hit = cache
+                .detect("snail_entity", &f)
+                .and_then(|r| cache.action_rect("snail_entity", r))
+                .ok_or_else(|| problem(format!("snail missing {time}/{i}")))?;
+            assert!(
+                hit.x >= left
+                    && hit.y >= top
+                    && hit.x + hit.width <= left + 22
+                    && hit.y + hit.height <= top + 15,
+                "{time}/{i}: {hit:?}"
+            );
+            if time == "165437" && i == 0 {
+                let icon = cache
+                    .detect("cat_gift_entry", &f)
+                    .and_then(|r| cache.action_rect("cat_gift_entry", r))
+                    .ok_or_else(|| problem("missing cat gift"))?;
+                assert!(
+                    icon.x >= 505
+                        && icon.x + icon.width <= 535
+                        && icon.y >= 550
+                        && icon.y + icon.height <= 575
+                );
+            }
+        }
+    }
+    for n in 15..=19 {
+        if let Some(f) = incident_frame("164437-sidebar-backoff", n)? {
+            cache.prepare(f.width, f.height)?;
+            assert!(
+                cache.detect("snail_entity", &f).is_none(),
+                "unmoved camera frame {n}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn highlighted_jar_reward_requires_its_title_on_the_claim_frame() -> Result<()> {
+    let Some(mut f) = incident_frame("165102-reward-context", 19)? else {
+        return Ok(());
+    };
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    cache.prepare(f.width, f.height)?;
+    let title = cache
+        .detect("jar_reward_marker", &f)
+        .ok_or_else(|| problem("missing jar owner"))?;
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.privileges.ad_free_pass = true;
+    cfg.random_events.jar_fairy = true;
+    let now = Instant::now();
+    let mut engine = AutomationEngine::new();
+    assert_eq!(
+        observe(&mut engine, &cfg, &f, &cache, now)?.map(|a| a.id),
+        Some("jar_claim_reward")
+    );
+    paint(&mut f, title, [140; 3]);
+    assert!(f.refresh_gray());
+    assert!(cache.detect("jar_reward_marker", &f).is_none());
+    assert!(cache.detect("jar_claim_reward", &f).is_some());
+    assert!(observe(&mut engine, &cfg, &f, &cache, now + Duration::from_secs(60))?.is_none());
     Ok(())
 }
 

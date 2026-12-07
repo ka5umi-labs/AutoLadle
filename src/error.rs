@@ -28,4 +28,15 @@ pub enum AppError {
     Image(#[from] image::ImageError),
 }
 
+#[cfg(windows)]
+impl AppError {
+    /// When adding context to a platform error, keep its category prefix once.
+    pub(crate) fn detail(&self) -> &dyn std::fmt::Display {
+        match self {
+            Self::Platform(message) => message,
+            error => error,
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, AppError>;

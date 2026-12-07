@@ -1030,6 +1030,7 @@ fn masked_entities_keep_their_score_on_replaced_backgrounds() -> TestResult {
         "snail_entity_xmas_far_right",
         "snail_entity_xmas_mid",
         "snail_entity_xmas_mid_right",
+        "snail_entity_xmas_filtered",
         "butterfly_entity",
         "cat_play_entry",
         "cat_play_entry_small",
