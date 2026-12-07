@@ -852,6 +852,8 @@ mod tests {
             custom.tasks.mail_or_gift = false;
             custom.tasks.travel_agency = true;
             custom.tasks.travel_max_cats = 7;
+            custom.tasks.baby_kitty_home = false;
+            custom.tasks.baby_kitty_trips = 6;
             custom.random_events.butterfly = true;
             custom.random_events.event_snail = true;
             custom.random_events.offline_reward = true;
@@ -904,6 +906,9 @@ mod tests {
             let untouched =
                 binding::read_draft_from_ui(&state, &custom, binding::SliderTouches::default())?;
             assert_eq!(untouched, custom);
+            binding::push_active_summary(&state, &custom);
+            assert!(!state.get_active_baby_kitty_enabled());
+            assert_eq!(state.get_active_baby_kitty_trips().as_str(), "6");
             assert!(binding::apply_nudge(
                 &state,
                 &custom,
@@ -1014,6 +1019,12 @@ mod tests {
             assert!(binding::apply_nudge(&state, &cfg, "travel_max_cats", 10));
             assert_eq!(state.get_draft_task_travel_max_cats().as_str(), "10");
             assert!(!binding::apply_nudge(&state, &cfg, "travel_max_cats", 1));
+            assert!(binding::apply_nudge(&state, &cfg, "baby_kitty_trips", 10));
+            assert_eq!(state.get_draft_task_baby_kitty_trips().as_str(), "10");
+            assert!(!binding::apply_nudge(&state, &cfg, "baby_kitty_trips", 1));
+            assert!(binding::apply_nudge(&state, &cfg, "baby_kitty_trips", -10));
+            assert_eq!(state.get_draft_task_baby_kitty_trips().as_str(), "1");
+            assert!(!binding::apply_nudge(&state, &cfg, "baby_kitty_trips", -1));
             state.set_draft_smooth_move_steps(SharedString::from("1"));
             assert!(!binding::apply_nudge(&state, &cfg, "smooth_move_steps", -1));
             assert_eq!(state.get_draft_smooth_move_steps().as_str(), "1");

@@ -628,3 +628,111 @@ source_scale = 1.02688
 threshold = 0.90
 requires_ad_free = false
 roi = { anchor = "FullNormalized", x = 0.27, y = 0.22, width = 0.46, height = 0.06 }
+
+# 小奶猫的家。换猫箭头仅在上方地图右侧搜索。
+[[templates]]
+id = "baby_kitty_entry"
+file = "baby_kitty_entry.png"
+source_scale = 1.02688172
+threshold = 0.8
+roi = { anchor = "FullNormalized", x = 0.855872, y = 0.359162, width = 0.128114, height = 0.300524 }
+
+[[templates]]
+id = "baby_kitty_nest"
+file = "baby_kitty_nest.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.341637, y = 0.408377, width = 0.316726, height = 0.158115 }
+
+[[templates]]
+id = "baby_kitty_reward_option"
+file = "baby_kitty_reward_option.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.528470, y = 0.494241, width = 0.185053, height = 0.120419 }
+
+[[templates]]
+id = "baby_kitty_title"
+file = "baby_kitty_title.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.366548, y = 0.092147, width = 0.444840, height = 0.070157 }
+
+[[templates]]
+id = "baby_kitty_finish"
+file = "baby_kitty_finish.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.316726, y = 0.736126, width = 0.370107, height = 0.093194 }
+color_filter = "free_teal"
+
+[[templates]]
+id = "baby_kitty_magnet"
+file = "baby_kitty_magnet.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.338078, y = 0.450262, width = 0.318505, height = 0.071204 }
+
+[[templates]]
+id = "baby_kitty_photo"
+file = "baby_kitty_photo.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.151246, y = 0.606283, width = 0.169039, height = 0.104712 }
+
+[[templates]]
+id = "baby_kitty_album"
+file = "baby_kitty_album.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.656584, y = 0.420942, width = 0.151246, height = 0.093194 }
+
+[[templates]]
+id = "baby_kitty_prepare_tab"
+file = "baby_kitty_prepare_tab.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.172598, y = 0.832461, width = 0.265125, height = 0.069110 }
+
+[[templates]]
+id = "baby_kitty_depart"
+file = "baby_kitty_depart.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.316726, y = 0.736126, width = 0.370107, height = 0.093194 }
+color_filter = "free_teal"
+
+[[templates]]
+id = "baby_kitty_away"
+file = "baby_kitty_away.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.277580, y = 0.486911, width = 0.322064, height = 0.152880 }
+
+[[templates]]
+id = "baby_kitty_next"
+file = "baby_kitty_next.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.820285, y = 0.262827, width = 0.110320, height = 0.087958 }
+
+[[templates]]
+id = "baby_kitty_empty_food"
+file = "baby_kitty_empty_food.png"
+source_scale = 1.02688172
+threshold = 0.85
+roi = { anchor = "FullNormalized", x = 0.311388, y = 0.305, width = 0.119, height = 0.084 }
+
+[[templates]]
+id = "baby_kitty_empty_bag"
+file = "baby_kitty_empty_bag.png"
+source_scale = 1.02688172
+threshold = 0.85
+roi = { anchor = "FullNormalized", x = 0.444840, y = 0.305, width = 0.119, height = 0.084 }
+
+[[templates]]
+id = "baby_kitty_empty_vehicle"
+file = "baby_kitty_empty_vehicle.png"
+source_scale = 1.02688172
+threshold = 0.85
+roi = { anchor = "FullNormalized", x = 0.574733, y = 0.305, width = 0.119, height = 0.084 }

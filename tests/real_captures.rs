@@ -333,13 +333,17 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         .iter()
         .map(|row| row.id.as_str())
         .collect();
-    let annotated: BTreeSet<_> = LABELS.iter().map(|l| l.id).collect();
-    assert_eq!(annotated.len(), LABELS.len(), "duplicate annotation ID");
+    let annotated: BTreeSet<_> = LABELS.iter().chain(KITTY_LABELS).map(|l| l.id).collect();
+    assert_eq!(
+        annotated.len(),
+        LABELS.len() + KITTY_LABELS.len(),
+        "duplicate annotation ID"
+    );
     assert_eq!(
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 66);
+    assert_eq!(annotated.len(), 81);
     Ok(())
 }
 
@@ -1318,6 +1322,7 @@ fn isolated() -> AppConfig {
     c.features.auto_daily_tasks = false;
     c.features.auto_random_events = false;
     c.tasks.travel_agency = false;
+    c.tasks.baby_kitty_home = false;
     c.tasks.achievement = false;
     c.tasks.daily_mission = false;
     c.tasks.mail_or_gift = false;
@@ -4021,5 +4026,224 @@ fn chinese_ocr_reads_local_capture_titles() -> Result<()> {
         Some(("claim_reward", button.rect))
     );
     assert_eq!(detector.calls, 2);
+    Ok(())
+}
+
+const KITTY_CAPTURES: [&str; 19] = [
+    "client-1796653342859869300.png",
+    "client-1796653352398716200.png",
+    "client-1796653356092898800.png",
+    "client-1796653360266589900.png",
+    "client-1796653362572255900.png",
+    "client-1796653364766437600.png",
+    "client-1796653366648609300.png",
+    "client-1796653367842720500.png",
+    "client-1796653371989196400.png",
+    "client-1796653375754601500.png",
+    "client-1796653377884756800.png",
+    "client-1796653379495456900.png",
+    "client-1796653383682521900.png",
+    "client-1796653388718048200.png",
+    "client-1796653390869918600.png",
+    "client-1796653393294060300.png",
+    "client-1796653394717965200.png",
+    "client-1796653396265746500.png",
+    "client-1796653398731202800.png",
+];
+// Original client coordinates. A dimmed template may remain detectable behind
+// an overlay, so the replay below also verifies which inputs the engine emits.
+const KITTY_LABELS: &[Label] = &[
+    label("baby_kitty_empty_food", &[8], (177, 352, 238, 418)),
+    label("baby_kitty_empty_bag", &[8], (249, 352, 313, 418)),
+    label("baby_kitty_empty_vehicle", &[8], (325, 352, 389, 418)),
+    label("baby_kitty_entry", &[0, 1, 2, 3], (502, 536, 541, 578)),
+    label("baby_kitty_nest", &[2, 3], (211, 455, 353, 583)),
+    label("baby_kitty_reward_option", &[3], (318, 552, 386, 615)),
+    label(
+        "baby_kitty_title",
+        &[4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+        (243, 152, 438, 201),
+    ),
+    label("baby_kitty_finish", &[4, 9, 14], (183, 778, 380, 832)),
+    label("baby_kitty_magnet", &[5, 6], (85, 506, 478, 562)),
+    label("baby_kitty_photo", &[6, 11, 16], (100, 649, 170, 719)),
+    label("baby_kitty_album", &[7, 12, 17], (394, 480, 435, 523)),
+    label("baby_kitty_prepare_tab", &[7, 12, 17], (76, 858, 280, 905)),
+    label("baby_kitty_depart", &[8], (183, 778, 380, 832)),
+    label("baby_kitty_away", &[13, 18], (175, 530, 386, 654)),
+    label("baby_kitty_next", &[4, 9, 13, 14, 18], (475, 324, 506, 372)),
+];
+
+fn kitty_capture(name: &str) -> Result<FrameBuffer> {
+    let image = image::open(Path::new(ROOT).join("captures").join(name))?.into_rgba8();
+    let mut frame = FrameBuffer {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_raw(),
+        gray: Vec::new(),
+    };
+    assert!(frame.refresh_gray());
+    assert_eq!(frame.strip_wechat_chrome(), TOP);
+    Ok(frame)
+}
+
+#[test]
+fn baby_kitty_house_real_capture_replay() -> Result<()> {
+    let root = Path::new(ROOT);
+    let dir = root.join("captures");
+    if !KITTY_CAPTURES.iter().any(|name| dir.join(name).is_file()) {
+        return Ok(());
+    }
+    let mut frames = KITTY_CAPTURES
+        .iter()
+        .map(|name| kitty_capture(name))
+        .collect::<Result<Vec<_>>>()?;
+    // The capture burst omits three short-lived states. Copy only the house
+    // numeral between actual frames to replay the three houses continuously.
+    // Indices 19..21 are composites, indices 0..18 remain the original PNGs.
+    for (state, house) in [(13, 4), (8, 9), (8, 14)] {
+        let mut composite = fixture(&frames[state]);
+        for y in 102..142 {
+            let start = ((y * composite.width + 170) * 4) as usize;
+            let end = start + 40 * 4;
+            composite.rgba[start..end].copy_from_slice(&frames[house].rgba[start..end]);
+        }
+        assert!(composite.refresh_gray());
+        frames.push(composite);
+    }
+    let mut cache = stock_cache(root)?;
+    let mut cfg = isolated();
+    cfg.features.auto_daily_tasks = true;
+    cfg.tasks.baby_kitty_home = true;
+    cfg.privileges.ad_free_pass = false;
+    for scale in SCALES {
+        let resized = frames
+            .iter()
+            .map(|f| scaled(f, scale))
+            .collect::<Result<Vec<_>>>()?;
+        for (i, frame) in resized.iter().take(KITTY_CAPTURES.len()).enumerate() {
+            cache.prepare(frame.width, frame.height)?;
+            for l in KITTY_LABELS
+                .iter()
+                .filter(|l| l.present.contains(&(i as u8)))
+            {
+                let r = cache.detect(l.id, frame).ok_or_else(|| {
+                    problem(format!("{} at {scale} missing {}", KITTY_CAPTURES[i], l.id))
+                })?;
+                let (x, y) =
+                    original_point(r.x + r.width / 2, r.y + r.height / 2, frame, &frames[i]);
+                assert!(inside(l.area, x, y), "{i} {scale} {} ({x},{y})", l.id);
+            }
+            if i >= 4 {
+                for id in ["camera_preview", "share_success", "baby_kitty_entry"] {
+                    assert!(cache.detect(id, frame).is_none(), "{i} {id}");
+                }
+            }
+            if i < 4 {
+                for id in [
+                    "travel_entry",
+                    "cat_gift_entry",
+                    "cat_play_entry",
+                    "baby_kitty_title",
+                ] {
+                    assert!(cache.detect(id, frame).is_none(), "{i} {id}");
+                }
+            }
+        }
+        for name in [
+            "client-1796363522469580800.png",
+            "client-1796307020705383400.png",
+        ] {
+            let old = scaled(&kitty_capture(name)?, scale)?;
+            cache.prepare(old.width, old.height)?;
+            assert!(
+                cache.detect("baby_kitty_entry", &old).is_none(),
+                "{name} @ {scale}"
+            );
+        }
+        let both = kitty_capture("client13.png")?;
+        let f = scaled(&both, scale)?;
+        cache.prepare(f.width, f.height)?;
+        for (id, area) in [
+            ("baby_kitty_entry", (461, 574, 509, 617)),
+            ("travel_entry", (462, 520, 511, 574)),
+        ] {
+            let rect = cache
+                .detect(id, &f)
+                .ok_or_else(|| problem(format!("{id} missing on dual-entry HUD at {scale}")))?;
+            let (x, y) =
+                original_point(rect.x + rect.width / 2, rect.y + rect.height / 2, &f, &both);
+            assert!(inside(area, x, y), "{id} at ({x},{y})");
+        }
+        cache.prepare(resized[0].width, resized[0].height)?;
+        let mut engine = AutomationEngine::new();
+        let origin = Instant::now();
+        for (step, (i, expected)) in [
+            (0, Some("baby_kitty_entry")),
+            (1, None),
+            (2, Some("baby_kitty_nest")),
+            (3, Some("baby_kitty_reward_option")),
+            (4, Some("baby_kitty_finish")),
+            (5, None),
+            (6, None),
+            (6, Some("baby_kitty_photo")),
+            (7, Some("baby_kitty_prepare_tab")),
+            (8, Some("baby_kitty_depart")),
+            (19, Some("baby_kitty_next")),
+            (9, Some("baby_kitty_finish")),
+            (10, None),
+            (11, None),
+            (11, Some("baby_kitty_photo")),
+            (12, Some("baby_kitty_prepare_tab")),
+            (20, Some("baby_kitty_depart")),
+            (13, Some("baby_kitty_next")),
+            (13, None),
+            (14, Some("baby_kitty_finish")),
+            (15, None),
+            (16, None),
+            (16, Some("baby_kitty_photo")),
+            (17, Some("baby_kitty_prepare_tab")),
+            (21, Some("baby_kitty_depart")),
+            (18, Some("baby_kitty_title")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let now = origin + Duration::from_secs(step as u64 * 2);
+            let action = if let Some(plan) =
+                engine.plan(&cfg, &resized[i], &mut RealDetector(&cache), now, true)?
+            {
+                engine.finish_at(plan, Ok(()), now)?
+            } else {
+                None
+            };
+            assert_eq!(
+                action.map(|a| a.id),
+                expected,
+                "capture index {i} @ {scale}, step {step}"
+            );
+            if let Some(a) = action {
+                let bounds = if a.kind == ActionKind::ClickBackdrop {
+                    (0, TOP, 562, TOP + 70)
+                } else {
+                    KITTY_LABELS
+                        .iter()
+                        .find(|l| l.id == a.id)
+                        .ok_or_else(|| problem(a.id))?
+                        .area
+                };
+                for (x, y) in [
+                    (a.bounds.x, a.bounds.y),
+                    (
+                        a.bounds.x + a.bounds.width - 1,
+                        a.bounds.y + a.bounds.height - 1,
+                    ),
+                ] {
+                    let (x, y) = original_point(x, y, &resized[i], &frames[i]);
+                    assert!(inside(bounds, x, y), "{i} {scale} {a:?} at ({x},{y})");
+                }
+            }
+        }
+    }
     Ok(())
 }

@@ -326,13 +326,17 @@ fn hud_interrupt(
             return Ok(Some("底部福罐入口抢占"));
         }
     }
-    for id in super::state_machine::TRAVEL_PAGES.into_iter().chain([
-        "cat_gift_select_marker",
-        "cat_gift_claim_marker",
-        "cat_gift_done_marker",
-        "invite_popup_marker",
-        "wechat_auth_popup_marker",
-    ]) {
+    for id in super::state_machine::TRAVEL_PAGES
+        .into_iter()
+        .chain(super::state_machine::KITTY_PAGES)
+        .chain([
+            "cat_gift_select_marker",
+            "cat_gift_claim_marker",
+            "cat_gift_done_marker",
+            "invite_popup_marker",
+            "wechat_auth_popup_marker",
+        ])
+    {
         if visible(id)? {
             return Ok(Some(id));
         }
@@ -821,6 +825,23 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                 &self.signals.cancel,
                 self.window,
                 c.window.require_foreground,
+                || {
+                    if action.id.starts_with("baby_kitty_") {
+                        let (top, frame) = self.capturer.capture_game(self.window)?;
+                        if top != self.chrome_top_px
+                            || frame.width != self.window.client_width
+                            || frame.height.checked_add(top) != Some(self.window.client_height)
+                            || !super::state_machine::kitty_target_current(
+                                frame, self.cache, action,
+                            )
+                        {
+                            return Err(AppError::Input(
+                                "小奶猫的家画面已变化，取消本次点击".into(),
+                            ));
+                        }
+                    }
+                    Ok(())
+                },
             )
             .map_err(|e| context(e, x, y))?;
             // Emit once per delivered down/up pair. Earlier taps in an interrupted burst
@@ -1057,6 +1078,7 @@ impl Worker {
         ]
         .into_iter()
         .chain(super::state_machine::TRAVEL_PAGES)
+        .chain(super::state_machine::KITTY_PAGES)
         {
             if !cache.is_ready(id) {
                 return Err(AppError::Config(format!("{id} 不可用，不执行自动输入")));
@@ -1684,6 +1706,7 @@ mod tests {
         ]
         .into_iter()
         .chain(super::super::state_machine::TRAVEL_PAGES)
+        .chain(super::super::state_machine::KITTY_PAGES)
         {
             assert!(
                 p.observe(

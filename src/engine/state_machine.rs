@@ -6,6 +6,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod baby_kitty;
+pub(super) use baby_kitty::KITTY_PAGES;
+#[cfg(windows)]
+pub(super) use baby_kitty::kitty_target_current;
+use baby_kitty::{KITTY_ENTRY, KittyVisit};
+
 use rand::Rng;
 
 use super::anti_detect::sample_point;
@@ -104,7 +110,7 @@ pub(super) const TRAVEL_PAGES: [&str; 3] = [
     "travel_select_marker",
     "travel_list_marker",
 ];
-const HUD: [&str; 18] = [
+const HUD: [&str; 19] = [
     OFFLINE_ENTRY,
     JAR_ENTRY,
     "ferret_treasure",
@@ -117,6 +123,7 @@ const HUD: [&str; 18] = [
     "recipe_bubble",
     "cat_gift_entry",
     "cat_play_entry",
+    KITTY_ENTRY,
     TRAVEL_ENTRY,
     "daily_mission",
     "mail_banner",
@@ -161,6 +168,7 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
         "cat_play_entry" => f.auto_random_events && e.cat_play,
         "camera_mission" => f.auto_random_events && e.camera_mission,
         "recipe_bubble" => f.auto_random_events && e.recipe_bubble,
+        KITTY_ENTRY => f.auto_daily_tasks && c.tasks.baby_kitty_home,
         TRAVEL_ENTRY => f.auto_daily_tasks && c.tasks.travel_agency,
         "daily_mission" => f.auto_daily_tasks && (c.tasks.daily_mission || c.tasks.achievement),
         "mail_banner" => f.auto_daily_tasks && c.tasks.mail_or_gift,
@@ -186,6 +194,7 @@ fn needs_follow(id: &str) -> bool {
         || matches!(
             id,
             TRAVEL_ENTRY
+                | KITTY_ENTRY
                 | "cat_gift_entry"
                 | "cat_play_entry"
                 | "camera_mission"
@@ -236,7 +245,7 @@ impl PendingFollowUp {
         }
     }
     fn next_observation(self) -> Instant {
-        if scene_entity(self.entry).is_some() {
+        if self.entry == KITTY_ENTRY || scene_entity(self.entry).is_some() {
             self.deadline().min(self.last + CAMERA_PAN_SETTLE)
         } else {
             self.deadline()
@@ -438,6 +447,7 @@ fn shaded_backdrop(frame: &FrameBuffer, bounds: Rect, x: u32, y: u32) -> bool {
 #[derive(Debug)]
 pub struct PlannedAction {
     serial: u64,
+    kitty: Option<KittyVisit>,
     action: Action,
     panel: Option<Panel>,
     pending: Option<PendingFollowUp>,
@@ -462,6 +472,13 @@ impl PlannedAction {
             self.observed_at
         };
         let previous_panel = engine.panel;
+        engine.kitty = self.kitty;
+        if self.action.id == "baby_kitty_title" && self.action.kind == ActionKind::ClickBackdrop {
+            engine.sidebar_reopen_at.insert(
+                KITTY_ENTRY,
+                finished_at.max(self.observed_at) + TRAVEL_BACKOFF,
+            );
+        }
         engine.pending = self.pending;
         engine.panel = self.panel;
         if let Some(p) = &mut engine.panel {
@@ -545,6 +562,7 @@ enum SnailEntryObservation {
 pub struct AutomationEngine {
     diagnostic_notices: Vec<String>,
     travel_session: TravelSession,
+    kitty: Option<KittyVisit>,
     next_wake_at: Option<Instant>,
     outstanding: Option<u64>,
     pending: Option<PendingFollowUp>,
@@ -581,6 +599,7 @@ impl AutomationEngine {
 
     /// Call on pause, window replacement or configuration reload. Keep HUD cooldowns.
     pub fn reset_context(&mut self) {
+        self.kitty = None;
         self.travel_session = TravelSession::default();
         self.next_wake_at = None;
         self.outstanding = None;
@@ -663,6 +682,7 @@ impl AutomationEngine {
             cooldown_on_success: None,
         };
         // decide writes small candidate episode fields; cool-downs are never mutated here.
+        let previous_kitty = self.kitty;
         let previous_panel = self.panel;
         let previous_pending = self.pending;
         let decision = self.decide(&mut v);
@@ -683,6 +703,7 @@ impl AutomationEngine {
         }
         let action = match decision {
             Err(err) => {
+                self.kitty = previous_kitty;
                 self.panel = previous_panel;
                 self.pending = retry_pending;
                 return Err(err);
@@ -709,6 +730,7 @@ impl AutomationEngine {
         self.outstanding = Some(serial);
         Ok(Some(PlannedAction {
             serial,
+            kitty: std::mem::replace(&mut self.kitty, previous_kitty),
             other_hud_wake: if self.panel.is_none() && self.pending.is_none() {
                 v.wake_at.get()
             } else {
@@ -862,7 +884,8 @@ impl AutomationEngine {
             }
             Self::action(v, id, hit.rect, ActionKind::Click)?
         } else {
-            let photo = matches!(panel, "camera_preview" | "share_success");
+            let photo = matches!(panel, "camera_preview" | "share_success")
+                || panel.starts_with("baby_kitty_");
             let regions = [(3, 4, 4, 2), (92, 4, 4, 2), (3, 91, 6, 4), (90, 91, 6, 4)];
             // Inside the travel panel but clear of its story button, artwork and reward card.
             let sky = (panel == "travel_reward_popup").then_some((39, 25, 8, 4));
@@ -922,10 +945,47 @@ impl AutomationEngine {
                 self.pending = None;
             } else if v.now >= deadline {
                 self.pending = None;
-                if scene_entity(p.entry).is_some() {
+                if p.entry == KITTY_ENTRY {
+                    self.sidebar_reopen_at
+                        .insert(KITTY_ENTRY, v.now + TRAVEL_BACKOFF);
+                } else if scene_entity(p.entry).is_some() {
                     v.sidebar_failure = Some((p.entry, deadline + SIDEBAR_BACKOFF));
                 }
             }
+        }
+        if v.visible("baby_kitty_title")? {
+            self.pending = None;
+            return self.kitty_panel(v);
+        }
+        if v.visible("baby_kitty_prepare_tab")? {
+            self.pending = None;
+            return Ok(None);
+        }
+        if v.visible("baby_kitty_reward_option")? {
+            if let Some(pending) = self.pending.filter(|p| p.entry == KITTY_ENTRY) {
+                return self.kitty_scene(v, pending);
+            }
+            // An expanded facility menu covers the scene, even after a timed-out entry.
+            self.pending = None;
+            if enabled(v.c, KITTY_ENTRY) && self.ready(v, KITTY_ENTRY, true)? {
+                self.pending = Some(PendingFollowUp {
+                    entry: KITTY_ENTRY,
+                    started: v.now,
+                    last: v.now,
+                    scene_taps: 0,
+                });
+                v.wait_until(v.now + CAMERA_PAN_SETTLE);
+            }
+            return Ok(None);
+        }
+        if let Some(visit) = self.kitty {
+            // A modal can disappear briefly during an animation or a house change.
+            if v.wait_until(visit.seen + CLOSE_INTERVAL) {
+                return Ok(None);
+            }
+            self.kitty = None;
+            self.sidebar_reopen_at
+                .insert(KITTY_ENTRY, visit.seen + TRAVEL_BACKOFF);
         }
         let coin_marker = v.hit("coin_box_marker")?;
         let corner = v.region(3, 4, 4, 2);
@@ -1345,6 +1405,9 @@ impl AutomationEngine {
                 if let Some(action) = self.hud_action(v, entry)? {
                     return Ok(Some(action));
                 }
+            }
+            if p.entry == KITTY_ENTRY {
+                return self.kitty_scene(v, p);
             }
             let Some(entity) = scene_entity(p.entry) else {
                 v.wait_until(p.deadline());
@@ -1784,7 +1847,14 @@ mod tests {
                 return Err(AppError::Config(format!("unavailable: {id}")));
             }
             Ok(self.visible.contains(&id).then_some(Detection {
-                rect: if id.ends_with("_entity") {
+                rect: if id == "baby_kitty_next" {
+                    Rect {
+                        x: 478,
+                        y: 272,
+                        width: 24,
+                        height: 42,
+                    }
+                } else if id.ends_with("_entity") {
                     ENTITY_HIT
                 } else {
                     HIT
@@ -1852,6 +1922,156 @@ mod tests {
             e.offline_reward = true;
             e.double_reward = true;
         }
+    }
+    // Model the lit Normal tab and the numeral in the title separately from
+    // template detections. Other screen pixels are confirmed dark backdrop.
+    fn kitty_frame(r: &mut Rig, lit: bool, house: u32) {
+        r.frame.width = 562;
+        r.frame.height = 955;
+        r.frame.gray.resize(562 * 955, 90);
+        for (x, y) in [(125, 162), (127, 160), (122, 166)] {
+            r.frame.gray[y * 562 + x] = if lit { 230 } else { 80 };
+        }
+        for y in 106..138usize {
+            for x in 172..204usize {
+                r.frame.gray[y * 562 + x] = if (x as u32 / 6) == 28 + house {
+                    245
+                } else {
+                    80
+                };
+            }
+        }
+    }
+
+    #[test]
+    fn kitty_claim_photo_album_depart_and_single_house_cooldown() -> Result<()> {
+        let mut r = Rig::default();
+        r.c.tasks.baby_kitty_trips = 1;
+        r.c.privileges.ad_free_pass = false;
+        let title = "baby_kitty_title";
+        kitty_frame(&mut r, true, 1);
+        assert_eq!(
+            r.action(0, &[title, "baby_kitty_finish"])?.id,
+            "baby_kitty_finish"
+        );
+        kitty_frame(&mut r, false, 1);
+        for (ms, id) in [(1000, "baby_kitty_magnet"), (3000, "baby_kitty_photo")] {
+            assert_eq!(r.tick(ms, &[title, id, "baby_kitty_depart"])?, None);
+            let a = r.action(ms + 800, &[title, id, "baby_kitty_depart"])?;
+            assert_eq!((a.id, a.kind), (id, ActionKind::ClickBackdrop));
+            assert!(a.y < 60);
+        }
+        kitty_frame(&mut r, true, 1);
+        assert_eq!(
+            r.action(5000, &[title, "baby_kitty_album", "baby_kitty_prepare_tab"])?
+                .id,
+            "baby_kitty_prepare_tab"
+        );
+        assert_eq!(
+            r.action(
+                6000,
+                &[
+                    title,
+                    "baby_kitty_depart",
+                    "baby_kitty_empty_food",
+                    "baby_kitty_empty_bag",
+                    "baby_kitty_empty_vehicle"
+                ]
+            )?
+            .id,
+            "baby_kitty_depart"
+        );
+        let a = r.action(
+            7000,
+            &[
+                title,
+                "baby_kitty_away",
+                "baby_kitty_next",
+                "baby_kitty_depart",
+            ],
+        )?;
+        assert_eq!((a.id, a.kind), (title, ActionKind::ClickBackdrop));
+        assert!(a.y < 60);
+        assert_eq!(r.tick(9500, &[KITTY_ENTRY])?, None);
+        assert_eq!(r.tick(305000, &[KITTY_ENTRY])?, None);
+        assert_eq!(r.action(310000, &[KITTY_ENTRY])?.id, KITTY_ENTRY);
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_three_houses_require_a_changed_title_after_each_arrow() -> Result<()> {
+        let mut r = Rig::default();
+        let away = [
+            "baby_kitty_title",
+            "baby_kitty_away",
+            "baby_kitty_next",
+            "baby_kitty_finish",
+        ];
+        kitty_frame(&mut r, true, 1);
+        assert_eq!(r.action(0, &away)?.id, "baby_kitty_next");
+        assert_eq!(r.tick(1500, &away)?, None);
+        kitty_frame(&mut r, true, 2);
+        assert_eq!(
+            r.action(
+                2000,
+                &[
+                    "baby_kitty_title",
+                    "baby_kitty_depart",
+                    "baby_kitty_empty_food",
+                    "baby_kitty_empty_bag",
+                    "baby_kitty_empty_vehicle"
+                ]
+            )?
+            .id,
+            "baby_kitty_depart"
+        );
+        assert_eq!(r.action(3000, &away)?.id, "baby_kitty_next");
+        assert_eq!(r.tick(4500, &away)?, None);
+        kitty_frame(&mut r, true, 3);
+        assert_eq!(r.action(5000, &away)?.kind, ActionKind::ClickBackdrop);
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_departure_requires_three_empty_slots_and_a_lit_normal_tab() -> Result<()> {
+        let mut r = Rig::default();
+        kitty_frame(&mut r, true, 1);
+        let ready = [
+            "baby_kitty_title",
+            "baby_kitty_depart",
+            "baby_kitty_empty_food",
+            "baby_kitty_empty_bag",
+            "baby_kitty_empty_vehicle",
+        ];
+        for missing in 2..5 {
+            let mut shown = ready.to_vec();
+            shown.remove(missing);
+            assert_eq!(r.tick(0, &shown)?, None);
+        }
+        kitty_frame(&mut r, false, 1);
+        assert_eq!(r.tick(1000, &ready)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_disabled_owner_blocks_hud_and_failed_entry_backs_off() -> Result<()> {
+        let mut r = Rig::default();
+        for (daily, home) in [(false, true), (true, false)] {
+            r.c.features.auto_daily_tasks = daily;
+            r.c.tasks.baby_kitty_home = home;
+            assert_eq!(r.tick(0, &[KITTY_ENTRY])?, None);
+            assert_eq!(
+                r.tick(0, &["baby_kitty_title", "baby_kitty_depart", "upgrade"])?,
+                None
+            );
+        }
+        r.c.tasks.baby_kitty_home = true;
+        assert_eq!(r.action(1, &[KITTY_ENTRY])?.id, KITTY_ENTRY);
+        assert_eq!(r.tick(500, &[KITTY_ENTRY, "upgrade"])?, None);
+        assert_eq!(r.tick(1500, &[KITTY_ENTRY, "upgrade"])?, None);
+        assert_eq!(r.tick(10001, &[KITTY_ENTRY])?, None);
+        assert_eq!(r.tick(20000, &[KITTY_ENTRY])?, None);
+        Ok(())
     }
     #[test]
     fn deadlines_follow_observed_controls_and_successful_input() -> Result<()> {

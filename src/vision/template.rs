@@ -24,6 +24,21 @@ use std::{
 // IDs used to distinguish the standard screens and rewards. Custom markers and optional X
 // buttons are permitted; every PNG declared by *any* entry is validated.
 const REQUIRED: &[&str] = &[
+    "baby_kitty_album",
+    "baby_kitty_away",
+    "baby_kitty_depart",
+    "baby_kitty_empty_bag",
+    "baby_kitty_empty_food",
+    "baby_kitty_empty_vehicle",
+    "baby_kitty_entry",
+    "baby_kitty_finish",
+    "baby_kitty_magnet",
+    "baby_kitty_nest",
+    "baby_kitty_next",
+    "baby_kitty_photo",
+    "baby_kitty_prepare_tab",
+    "baby_kitty_reward_option",
+    "baby_kitty_title",
     "travel_entry",
     "travel_list_marker",
     "travel_claim_btn",

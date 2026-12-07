@@ -68,9 +68,19 @@ component EngineControlCard inherits SurfaceCard {
             text: AppState.active-upgrade-tag;
             tone: "muted";
         }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
 
         StatusPill {
             text: AppState.active-travel-enabled ? "旅行社目标 " + AppState.active-travel-max-cats + " 只" : "旅行社：关闭";
+            tone: "muted";
+        }
+
+        StatusPill {
+            text: AppState.active-baby-kitty-enabled ? "小奶猫目标 " + AppState.active-baby-kitty-trips + " 只" : "小奶猫：关闭";
             tone: "muted";
         }
     }

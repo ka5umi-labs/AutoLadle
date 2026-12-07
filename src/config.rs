@@ -113,6 +113,8 @@ pub struct Tasks {
     pub mail_or_gift: bool,
     pub travel_agency: bool,
     pub travel_max_cats: u32,
+    pub baby_kitty_home: bool,
+    pub baby_kitty_trips: u32,
 }
 impl Default for Tasks {
     fn default() -> Self {
@@ -122,6 +124,8 @@ impl Default for Tasks {
             mail_or_gift: true,
             travel_agency: true,
             travel_max_cats: 3,
+            baby_kitty_home: true,
+            baby_kitty_trips: 3,
         }
     }
 }
@@ -300,6 +304,11 @@ impl AppConfig {
             }
             Ok(())
         }
+        if !(1..=10).contains(&self.tasks.baby_kitty_trips) {
+            return Err(AppError::Config(
+                "小奶猫的家巡检只数应在 1 到 10 之间".into(),
+            ));
+        }
         if !(1..=10).contains(&self.tasks.travel_max_cats) {
             return Err(AppError::Config(
                 "旅行社同时派出的小猫数量必须在 1 到 10 之间".into(),
@@ -476,6 +485,17 @@ mod tests {
         for cats in [0, 1, 10, 11] {
             cfg.tasks.travel_max_cats = cats;
             assert_eq!(cfg.validate().is_ok(), (1..=10).contains(&cats));
+        }
+        Ok(())
+    }
+    #[test]
+    fn baby_kitty_legacy_defaults_and_trip_bounds() -> Result<()> {
+        let mut cfg: AppConfig = toml::from_str("[tasks]\ntravel_agency = false")?;
+        assert!(cfg.tasks.baby_kitty_home);
+        assert_eq!(cfg.tasks.baby_kitty_trips, 3);
+        for trips in [0, 1, 10, 11] {
+            cfg.tasks.baby_kitty_trips = trips;
+            assert_eq!(cfg.validate().is_ok(), (1..=10).contains(&trips));
         }
         Ok(())
     }

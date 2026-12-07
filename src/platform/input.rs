@@ -244,6 +244,7 @@ impl Win32InputController {
             cancellation,
             window,
             require_foreground,
+            || Ok(()),
         )
     }
     pub(crate) fn act_bounded(
@@ -253,6 +254,7 @@ impl Win32InputController {
         cancellation: &AtomicBool,
         window: &WindowInfo,
         require_foreground: bool,
+        before_press: impl FnOnce() -> Result<()>,
     ) -> Result<InputReceipt> {
         let input = InputAttempt {
             destination,
@@ -261,7 +263,8 @@ impl Win32InputController {
             window,
             require_foreground,
         };
-        let (receipt, _) = input.submit(hold_duration(duration), None, |_| Ok(true))?;
+        let (receipt, _) =
+            input.submit(hold_duration(duration), None, before_press, |_| Ok(true))?;
         Ok(receipt)
     }
 
@@ -322,7 +325,7 @@ impl Win32InputController {
         with_probes(
             min_hold.clamp(Duration::from_millis(250), Duration::from_secs(2)),
             || Duration::from_millis(rand::random_range(180..=240)),
-            |poll| input.submit(HOLD_LIMIT, None, poll),
+            |poll| input.submit(HOLD_LIMIT, None, || Ok(()), poll),
             should_continue,
         )
     }
@@ -344,7 +347,7 @@ impl Win32InputController {
         with_probes(
             Duration::from_millis(300),
             || Duration::from_millis(300),
-            |poll| input.submit(DRAG_LIMIT, Some(axis), poll),
+            |poll| input.submit(DRAG_LIMIT, Some(axis), || Ok(()), poll),
             should_continue,
         )
         .map_err(|e| {
@@ -652,10 +655,12 @@ impl InputAttempt<'_> {
         self,
         limit: Duration,
         axis: Option<Axis>,
+        before_press: impl FnOnce() -> Result<()>,
         poll: impl FnMut(Duration) -> Result<bool>,
     ) -> Result<(InputReceipt, HoldEnd)> {
         let begin = || {
             let guard = self.position()?;
+            before_press()?;
             // SAFETY: query only key state; never release a button already held by the user.
             if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } < 0 {
                 return Err(fail("Left button already in use"));

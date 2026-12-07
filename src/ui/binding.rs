@@ -92,6 +92,10 @@ pub(super) fn push_active_summary(state: &AppState<'_>, active: &AppConfig) {
     }));
     state.set_active_travel_max_cats(active.tasks.travel_max_cats.to_string().into());
     state.set_active_travel_enabled(active.features.auto_daily_tasks && active.tasks.travel_agency);
+    state.set_active_baby_kitty_trips(active.tasks.baby_kitty_trips.to_string().into());
+    state.set_active_baby_kitty_enabled(
+        active.features.auto_daily_tasks && active.tasks.baby_kitty_home,
+    );
     state.set_active_blackbox_enabled(active.diagnostics.flight_recorder_enabled);
     state.set_active_hotkey_mark(active.hotkeys.mark_incident.as_str().into());
     state.set_active_hotkey_toggle(SharedString::from(active.hotkeys.toggle_pause.as_str()));
@@ -122,6 +126,8 @@ pub(super) fn push_draft_to_ui(state: &AppState<'_>, cfg: &AppConfig) {
     state.set_draft_task_mail_or_gift(t.mail_or_gift);
     state.set_draft_task_travel_agency(t.travel_agency);
     state.set_draft_task_travel_max_cats(t.travel_max_cats.to_string().into());
+    state.set_draft_task_baby_kitty_home(t.baby_kitty_home);
+    state.set_draft_task_baby_kitty_trips(t.baby_kitty_trips.to_string().into());
 
     let r = &cfg.random_events;
     state.set_draft_event_hot_air_balloon(r.hot_air_balloon);
@@ -230,6 +236,11 @@ pub(super) fn read_draft_from_ui(
     cfg.tasks.travel_max_cats = parse_u32_field(
         "同时派出小猫",
         state.get_draft_task_travel_max_cats().as_str(),
+    )?;
+    cfg.tasks.baby_kitty_home = state.get_draft_task_baby_kitty_home();
+    cfg.tasks.baby_kitty_trips = parse_u32_field(
+        "小奶猫的家巡检次数",
+        state.get_draft_task_baby_kitty_trips().as_str(),
     )?;
 
     cfg.random_events.hot_air_balloon = state.get_draft_event_hot_air_balloon();
@@ -428,6 +439,13 @@ pub(super) fn apply_nudge(state: &AppState<'_>, base: &AppConfig, field: &str, d
             let val = nudge_u32(cur.as_str(), base.tasks.travel_max_cats, delta, 1, 10);
             commit_nudge(cur.as_str(), val.to_string(), |s| {
                 state.set_draft_task_travel_max_cats(s);
+            })
+        }
+        "baby_kitty_trips" => {
+            let cur = state.get_draft_task_baby_kitty_trips();
+            let val = nudge_u32(cur.as_str(), base.tasks.baby_kitty_trips, delta, 1, 10);
+            commit_nudge(cur.as_str(), val.to_string(), |s| {
+                state.set_draft_task_baby_kitty_trips(s);
             })
         }
         "smooth_move_steps" => {

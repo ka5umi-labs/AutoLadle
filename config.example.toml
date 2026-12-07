@@ -30,6 +30,9 @@ mail_or_gift = true
 travel_agency = true
 # 同时旅行的小猫目标数，可设为 1 到 10。
 travel_max_cats = 3
+baby_kitty_home = true
+# 小奶猫的家单轮巡检/派出的数量，默认 3，可设为 1 到 10。
+baby_kitty_trips = 3
 
 [random_events]
 hot_air_balloon = true

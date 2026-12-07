@@ -93,9 +93,16 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
     cache.validate_complete()?;
     assert_eq!(
         catalog.templates.len(),
-        66,
-        "stock manifest must ship all 66 IDs"
+        81,
+        "stock manifest must ship all 81 IDs"
     );
+    for entry in catalog
+        .templates
+        .iter()
+        .filter(|e| e.id.starts_with("baby_kitty_"))
+    {
+        assert!(!cache.requires_ad_free(&entry.id), "{}", entry.id);
+    }
     assert!(!cache.requires_ad_free("coin_box_title"));
     assert!(!cache.requires_ad_free("ferret_treasure"));
     assert!(!cache.requires_ad_free("travel_refresh_free_btn"));
@@ -117,6 +124,7 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
         (540, 955),
         (552, 955),
         (560, 955),
+        (562, 955),
     ] {
         for permille in [800, 1000, 1025, 1200, 1250] {
             let (w, h) = (
