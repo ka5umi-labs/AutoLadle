@@ -1031,6 +1031,9 @@ fn masked_entities_keep_their_score_on_replaced_backgrounds() -> TestResult {
         "snail_entity_xmas_mid",
         "snail_entity_xmas_mid_right",
         "snail_entity_xmas_filtered",
+        "jar_reward_marker",
+        "jar_reward_marker_540",
+        "cat_gift_entry",
         "butterfly_entity",
         "cat_play_entry",
         "cat_play_entry_small",
@@ -1067,8 +1070,13 @@ fn masked_entities_keep_their_score_on_replaced_backgrounds() -> TestResult {
             width: w + 70,
             height: h + 69,
         };
-        let opaque = Pattern::new(gray.clone(), None, roi.width, roi, 0.).ok_or("opaque")?;
-        let masked = Pattern::new(gray, Some(&mask), roi.width, roi, 0.).ok_or("masked")?;
+        let weight = if name.starts_with("jar_reward_marker") {
+            0.15
+        } else {
+            0.
+        };
+        let opaque = Pattern::new(gray.clone(), None, roi.width, roi, weight).ok_or("opaque")?;
+        let masked = Pattern::new(gray, Some(&mask), roi.width, roi, weight).ok_or("masked")?;
         for seed in 0..4u32 {
             let mut f = frame(roi.width, roi.height);
             for (i, pixel) in f.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {

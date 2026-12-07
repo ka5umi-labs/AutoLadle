@@ -93,16 +93,18 @@ pub(crate) const DRAG_LIMIT: Duration = Duration::from_secs(15);
 /// is brown. Require the bar colours to account for most of the row so
 /// an unreadable bar falls back to the absolute drag limit.
 fn progress(frame: &FrameBuffer) -> Option<u32> {
+    let (w, h) = (frame.width, frame.height);
+    let y = usize::try_from(u64::from(h) * 255 / 1000).ok()?;
+    let right = usize::try_from(u64::from(w) * 4 / 5).ok()?;
     if !frame.valid() {
         return None;
     }
-    let (w, h) = (frame.width, frame.height);
-    let y = h * 255 / 1000;
     let mut fill = 0;
     let mut track = 0;
     let rgba = frame.rgba.as_chunks::<4>().0;
-    for x in w / 5..w * 4 / 5 {
-        let [r, g, b, _] = rgba[y as usize * w as usize + x as usize];
+    let width = w as usize;
+    let row = rgba.get(y.checked_mul(width)?..)?.get(..width)?;
+    for &[r, g, b, _] in row.get(width / 5..right)? {
         if r.abs_diff(159) <= 18 && g.abs_diff(201) <= 18 && b.abs_diff(212) <= 18 {
             fill += 1;
         } else if r.abs_diff(130) <= 18 && g.abs_diff(89) <= 18 && b.abs_diff(89) <= 18 {
@@ -134,6 +136,27 @@ impl DragProgress {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn progress_rejects_extreme_and_truncated_canvases() {
+        for (width, height) in [
+            (0, 0),
+            (0, u32::MAX),
+            (u32::MAX, 1),
+            (1, u32::MAX),
+            (u32::MAX, u32::MAX),
+            (2, 1),
+            (1, 1),
+        ] {
+            let frame = FrameBuffer {
+                width,
+                height,
+                rgba: vec![159, 201, 212, 255],
+                gray: vec![180],
+            };
+            assert_eq!(progress(&frame), None, "{width}x{height}");
+        }
+    }
+
     #[test]
     fn drag_progress_releases_a_stalled_grab_and_tracks_continuous_fill() {
         let mut f = FrameBuffer {

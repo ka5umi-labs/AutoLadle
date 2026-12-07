@@ -1008,7 +1008,10 @@ impl AutomationEngine {
                     ));
                 }
                 if p.actions >= DRAG_ATTEMPTS
-                    || v.now.saturating_duration_since(p.started) + DRAG_LIMIT > DRAG_PANEL_BUDGET
+                    || v.now
+                        .saturating_duration_since(p.started)
+                        .saturating_add(DRAG_LIMIT)
+                        > DRAG_PANEL_BUDGET
                 {
                     if !p.warned_drag {
                         p.warned_drag = true;

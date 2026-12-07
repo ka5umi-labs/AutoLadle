@@ -96,31 +96,49 @@ pub(crate) fn recipe_appearance(frame: &FrameBuffer, held_bounds: Rect) -> Recip
 pub(crate) struct FacilityProgress {
     baseline: Option<([u8; 224 + 144], Instant)>,
 }
-impl FacilityProgress {
-    pub(crate) fn stalled(&mut self, frame: &FrameBuffer, now: Instant) -> bool {
-        if !frame.valid() {
-            self.baseline = None;
-            return false;
+
+/// Restrict horizontal samples to one complete row, including on a truncated plane.
+fn row_from_bottom<T>(pixels: &[T], width: u32, height: u32, bottom: usize) -> Option<&[T]> {
+    let y = (height as usize).checked_sub(1)?.checked_sub(bottom)?;
+    let width = width as usize;
+    pixels.get(y.checked_mul(width)?..)?.get(..width)
+}
+
+fn facility_samples(frame: &FrameBuffer) -> Option<[u8; 224 + 144]> {
+    if !frame.valid() {
+        return None;
+    }
+    let (w, h) = (frame.width, frame.height);
+    let scale = (f64::from(w) / 522.).min(f64::from(h) / 930.);
+    let px = |n: usize| (scale * n as f64) as usize;
+    let mut samples = [0; 224 + 144];
+    let (body, level) = samples.split_at_mut_checked(224)?;
+    for (i, samples) in body.as_chunks_mut::<14>().0.iter_mut().enumerate() {
+        let row = row_from_bottom(&frame.gray, w, h, px(116 + i * 3))?;
+        for (j, sample) in samples.iter_mut().enumerate() {
+            *sample = *row.get(px(24 + j * 3))?;
         }
-        let scale = (f64::from(frame.width) / 522.).min(f64::from(frame.height) / 930.);
-        let index = |x: usize, bottom: usize| {
-            let x = (scale * x as f64) as usize;
-            let bottom = (scale * bottom as f64) as usize;
-            (frame.height as usize - 1 - bottom) * frame.width as usize + x
-        };
-        let mut samples = [0; 224 + 144];
-        let (body, level) = samples.split_at_mut(224);
-        for (i, sample) in body.iter_mut().enumerate() {
-            *sample = frame.gray[index(24 + (i % 14) * 3, 116 + (i / 14) * 3)];
-        }
-        let rgba = frame.rgba.as_chunks::<4>().0;
-        for (i, sample) in level.iter_mut().enumerate() {
-            let [r, g, b, _] = rgba[index(43 + (i % 24) * 2, 179 + (i / 24) * 2)];
+    }
+    let rgba = frame.rgba.as_chunks::<4>().0;
+    for (i, samples) in level.as_chunks_mut::<24>().0.iter_mut().enumerate() {
+        let row = row_from_bottom(rgba, w, h, px(179 + i * 2))?;
+        for (j, sample) in samples.iter_mut().enumerate() {
+            let &[r, g, b, _] = row.get(px(43 + j * 2))?;
             let min = r.min(g).min(b);
             if min >= 228 && r.max(g).max(b) - min <= 16 {
                 *sample = 255;
             }
         }
+    }
+    Some(samples)
+}
+
+impl FacilityProgress {
+    pub(crate) fn stalled(&mut self, frame: &FrameBuffer, now: Instant) -> bool {
+        let Some(samples) = facility_samples(frame) else {
+            self.baseline = None;
+            return false;
+        };
         let (baseline, changed) = self.baseline.get_or_insert((samples, now));
         if samples
             .iter()
@@ -160,9 +178,12 @@ pub(crate) fn facility_card_or_flash(frame: &FrameBuffer) -> bool {
         let mut n = 0;
         for row in 0..6 {
             let dy = ((bottom + (f64::from(row) + 0.5) * height / 6.0) * scale) as usize;
-            let start = (frame.height as usize - 1 - dy) * frame.width as usize;
+            let Some(row) = row_from_bottom(pixels, frame.width, frame.height, dy) else {
+                return 0;
+            };
             for x in xs {
-                n += u32::from(accept(pixels[start + x]));
+                let Some(&pixel) = row.get(x) else { return 0 };
+                n += u32::from(accept(pixel));
             }
         }
         n
@@ -260,6 +281,45 @@ mod tests {
     fn game(path: &Path) -> image::ImageResult<RgbaImage> {
         let raw = image::open(path)?.into_rgba8();
         Ok(imageops::crop_imm(&raw, 0, 55, raw.width(), raw.height() - 55).to_image())
+    }
+
+    #[test]
+    fn facility_sampling_rejects_invalid_rows_and_resets_on_bad_frames() {
+        let plane = [1, 2, 3, 4, 5];
+        assert_eq!(row_from_bottom(&plane, 2, 3, 1), Some(&[3, 4][..]));
+        assert!(row_from_bottom(&plane, 2, 3, 0).is_none()); // truncated last row
+        assert!(row_from_bottom(&plane, 2, 3, usize::MAX).is_none());
+        assert!(row_from_bottom(&plane, 2, 0, 0).is_none());
+
+        let now = Instant::now();
+        let mut probe = FacilityProgress::default();
+        let tiny = FrameBuffer {
+            width: 1,
+            height: 1,
+            rgba: vec![255; 4],
+            gray: vec![255],
+        };
+        // Valid one-pixel canvases retain their original scaled sampling behaviour.
+        assert!(facility_card_or_flash(&tiny));
+        assert!(!probe.stalled(&tiny, now));
+        assert!(probe.stalled(&tiny, now + Duration::from_secs(3)));
+        for (width, height) in [
+            (0, 0),
+            (1, 1),
+            (1, u32::MAX),
+            (u32::MAX, 1),
+            (u32::MAX, u32::MAX),
+        ] {
+            let bad = FrameBuffer {
+                width,
+                height,
+                rgba: vec![255; 3],
+                gray: vec![255],
+            };
+            assert!(!facility_card_or_flash(&bad));
+            assert!(!probe.stalled(&bad, now + Duration::from_secs(4)));
+        }
+        assert!(!probe.stalled(&tiny, now + Duration::from_secs(5)));
     }
 
     #[test]

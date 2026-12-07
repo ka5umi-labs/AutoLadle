@@ -3334,6 +3334,34 @@ fn rainy_and_night_snail_bodies_and_sidebar_entry_during_camera_pan() -> Result<
 }
 
 #[test]
+fn masked_title_and_gift_keep_their_thresholds_on_incident_frames_at_five_scales() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    for (id, minimum, incident, n) in [
+        ("jar_reward_marker", 0.90, "165102-reward-context", 19),
+        ("cat_gift_entry", 0.88, "165437-sidebar-backoff", 17),
+    ] {
+        let threshold = cache
+            .threshold(id)
+            .ok_or_else(|| problem(format!("missing {id}")))?;
+        assert!(threshold >= minimum, "{id}: {threshold}");
+        let Some(original) = incident_frame(incident, n)? else {
+            continue;
+        };
+        for scale in SCALES {
+            let frame = scaled(&original, scale)?;
+            cache.prepare(frame.width, frame.height)?;
+            let (_, score) = cache
+                .detect_scored(id, &frame)
+                .ok_or_else(|| problem(format!("missing {id} @ {scale}")))?;
+            if scale == 1000 {
+                assert!(score >= threshold + 0.03, "{id}: {score} at {threshold}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn highlighted_jar_reward_requires_its_title_on_the_claim_frame() -> Result<()> {
     let Some(mut f) = incident_frame("165102-reward-context", 19)? else {
         return Ok(());

@@ -291,9 +291,10 @@ roi = { anchor = "Center", x = -0.00095785, y = -0.05913978, width = 0.32758621,
 id = "jar_reward_marker"
 gradient_weight = 0.15
 file = "jar_reward_marker.png"
-# 5233 原始客户区 (235,633,131,21)，裁片已归一到基准采样密度。
+# 两张标题模板均只保留棕色字墨及浅金描边。540 变体从 5233 原始客户区
+# (235.4,633.1,131,21) 双三次重采样至 128×20，与基准采样密度对齐。
 variants = ["jar_reward_marker_540.png"]
-threshold = 0.89
+threshold = 0.90
 roi = { anchor = "Center", x = 0.01532567, y = 0.10483871, width = 0.73180077, height = 0.23118280 }
 
 # 场景奖励「获取奖励 x20」；须同时识别罐子标题。禁止点击遮罩。
@@ -458,7 +459,7 @@ roi = { anchor = "FullNormalized", x = 0.33, y = 0.46, width = 0.34, height = 0.
 id = "cat_gift_entry"
 file = "cat_gift_entry.png"
 source_scale = 1.027
-threshold = 0.878
+threshold = 0.88
 roi = { anchor = "FullNormalized", x = 0.85, y = 0.44, width = 0.15, height = 0.28 }
 click_offset_x = -13
 click_offset_y = 22
