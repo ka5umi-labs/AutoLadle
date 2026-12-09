@@ -1,10 +1,10 @@
 import { Theme } from "theme.slint";
 
 export component CatEmblem inherits Rectangle {
-    in property <length> size: 36px;
+    in property <length> size: 28px;
     width: root.size;
     height: root.size;
-    border-radius: 10px;
+    border-radius: root.size * 0.28;
     background: Theme.accent-soft;
     border-width: 1px;
     border-color: Theme.accent-border;
@@ -57,24 +57,24 @@ export component CatEmblem inherits Rectangle {
 
     // Eyes
     Rectangle {
-        x: parent.width * 0.32;
+        x: parent.width * 0.31;
         y: parent.height * 0.49;
-        width: 3px;
-        height: 3px;
-        border-radius: 1.5px;
+        width: max(2px, parent.width * 0.085);
+        height: self.width;
+        border-radius: self.width / 2;
         background: Theme.cat-ink;
     }
 
     Rectangle {
-        x: parent.width * 0.60;
+        x: parent.width * 0.59;
         y: parent.height * 0.49;
-        width: 3px;
-        height: 3px;
-        border-radius: 1.5px;
+        width: max(2px, parent.width * 0.085);
+        height: self.width;
+        border-radius: self.width / 2;
         background: Theme.cat-ink;
     }
 
-    // Gentle cat smile / nose line
+    // Gentle cat smile
     Path {
         x: 0px;
         y: 0px;
@@ -83,9 +83,69 @@ export component CatEmblem inherits Rectangle {
         viewbox-width: 36;
         viewbox-height: 36;
         stroke: Theme.cat-ink;
-        stroke-width: 1.6px;
+        stroke-width: max(1.2px, root.size * 0.045);
         commands: "M 15.5 23.2 Q 18 25.0 20.5 23.2";
     }
+}
+
+export component HairlineDivider inherits Rectangle {
+    in property <length> inset-x: 0px;
+    height: 1px;
+
+    Rectangle {
+        x: root.inset-x;
+        y: 0px;
+        width: max(0px, parent.width - 2 * root.inset-x);
+        height: 1px;
+        background: Theme.divider;
+    }
+}
+
+export component KeyCap inherits Rectangle {
+    in property <string> text;
+    in property <bool> inverted: false;
+
+    height: 17px;
+    border-radius: 4px;
+    background: root.inverted ? #ffffff24 : Theme.bg-card;
+    border-width: root.inverted ? 0px : 1px;
+    border-color: Theme.border-subtle;
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+
+        Text {
+            text: root.text;
+            font-family: Theme.mono-font;
+            font-size: 10px;
+            font-weight: 700;
+            color: root.inverted ? Theme.accent-fg : Theme.text-muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component StatusDot inherits Rectangle {
+    // tone: "accent" | "warn" | "danger" | "muted" | "custom"
+    in property <string> tone: "muted";
+    in property <color> custom-color: Theme.accent;
+    in property <bool> filled: true;
+    in property <length> size: 6px;
+
+    property <color> dot-color: root.tone == "custom" ? root.custom-color
+        : root.tone == "accent" ? Theme.accent
+        : root.tone == "warn" ? Theme.warn
+        : root.tone == "danger" ? Theme.danger
+        : Theme.text-muted;
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.filled ? root.dot-color : transparent;
+    border-width: root.filled ? 0px : 1.5px;
+    border-color: root.dot-color;
+    animate background, border-color { duration: 150ms; }
 }
 
 export component StatusPill inherits Rectangle {
@@ -100,7 +160,7 @@ export component StatusPill inherits Rectangle {
         : root.tone == "danger" ? Theme.danger
         : Theme.text-secondary;
 
-    height: 24px;
+    height: 22px;
     border-radius: Theme.radius-pill;
     border-width: 1px;
     background: root.tone == "accent" ? Theme.accent-soft
@@ -112,111 +172,327 @@ export component StatusPill inherits Rectangle {
         : root.tone == "danger" ? Theme.danger-border
         : Theme.border-subtle;
 
-    animate background, border-color { duration: 160ms; easing: ease-out; }
+    animate background, border-color { duration: 150ms; easing: ease-out; }
 
     HorizontalLayout {
-        padding-left: 9px;
-        padding-right: 9px;
-        spacing: 6px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 5px;
         alignment: center;
 
         if root.show-dot: VerticalLayout {
             alignment: center;
-            Rectangle {
-                width: 7px;
-                height: 7px;
-                border-radius: 3.5px;
-                background: root.filled-dot ? root.fg-color : transparent;
-                border-width: root.filled-dot ? 0px : 1.5px;
-                border-color: root.fg-color;
-                animate background, border-color { duration: 160ms; }
+            StatusDot {
+                tone: root.tone;
+                filled: root.filled-dot;
+                size: 6px;
             }
         }
 
         Text {
             text: root.text;
             color: root.fg-color;
-            font-size: 11.5px;
+            font-size: 11px;
             font-weight: 600;
             vertical-alignment: center;
         }
     }
 }
 
-export component SectionHeading inherits VerticalLayout {
-    in property <string> eyebrow;
-    in property <string> title;
-    in property <string> subtitle;
+export component TopTabButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> show-dot: false;
+    in property <bool> dot-warn: false;
+    callback clicked();
 
-    spacing: 3px;
-    padding-bottom: 4px;
+    height: 50px;
+    background: transparent;
 
-    Text {
-        text: root.eyebrow;
-        font-family: Theme.mono-font;
-        font-size: 11px;
-        font-weight: 700;
-        color: Theme.accent;
-        letter-spacing: 0.8px;
+    // Inner subtle hover pill
+    Rectangle {
+        x: 2px;
+        y: 9px;
+        width: max(0px, parent.width - 4px);
+        height: 32px;
+        border-radius: Theme.radius-control;
+        background: tab-ta.pressed ? Theme.bg-press : (tab-ta.has-hover ? Theme.bg-hover : transparent);
+        animate background { duration: 110ms; easing: ease-out; }
     }
 
-    Text {
-        text: root.title;
-        font-size: 22px;
-        font-weight: 700;
-        color: Theme.text-primary;
+    tab-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
 
-    Text {
-        text: root.subtitle;
-        font-size: 12.5px;
-        color: Theme.text-secondary;
-        wrap: word-wrap;
+    HorizontalLayout {
+        padding-left: 13px;
+        padding-right: 13px;
+        spacing: 6px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-size: 13px;
+            font-weight: root.active ? 700 : 500;
+            color: root.active ? Theme.text-primary
+                : (tab-ta.has-hover ? Theme.text-primary : Theme.text-secondary);
+            vertical-alignment: center;
+            animate color { duration: 110ms; }
+        }
+
+        if root.show-dot: VerticalLayout {
+            alignment: center;
+            StatusDot {
+                tone: root.dot-warn ? "warn" : "accent";
+                size: 5px;
+            }
+        }
+    }
+
+    // Argus-style short bottom indicator pill
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 3px;
+        width: root.active ? 18px : 0px;
+        height: 2.5px;
+        border-radius: 1.25px;
+        background: root.active ? Theme.accent : transparent;
+        animate width, background { duration: 170ms; easing: cubic-bezier(0.1, 0.9, 0.2, 1.0); }
     }
 }
 
-export component SurfaceCard inherits Rectangle {
+export component IconButton inherits Rectangle {
+    in property <string> icon-commands;
+    in property <color> icon-color: Theme.text-secondary;
+    in property <bool> enabled: true;
+    in property <length> size: 30px;
+    in property <length> icon-size: 15px;
+    // variant: "subtle" | "secondary"
+    in property <string> variant: "subtle";
+    callback clicked();
+
+    width: root.size;
+    height: root.size;
+    border-radius: Theme.radius-control;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: root.variant == "secondary"
+        ? (btn-ta.pressed && root.enabled ? Theme.bg-surface-hover : (btn-ta.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-surface))
+        : (btn-ta.pressed && root.enabled ? Theme.bg-press : (btn-ta.has-hover && root.enabled ? Theme.bg-hover : transparent));
+    border-width: root.variant == "secondary" ? 1px : 0px;
+    border-color: btn-ta.has-hover && root.enabled ? Theme.border-strong : Theme.border-subtle;
+    animate background, border-color { duration: 110ms; }
+
+    btn-ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    Path {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.icon-color;
+        stroke-width: 2px;
+        commands: root.icon-commands;
+    }
+}
+
+export component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+
+    spacing: 12px;
+    padding-bottom: 2px;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        spacing: 2px;
+
+        Text {
+            text: root.title;
+            font-size: 20px;
+            font-weight: 700;
+            color: Theme.text-primary;
+        }
+
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            font-size: 12px;
+            color: Theme.text-secondary;
+            wrap: word-wrap;
+        }
+    }
+
+    @children
+}
+
+export component SectionGroup inherits Rectangle {
     in property <string> title: "";
     in property <string> badge-text: "";
     in property <string> badge-tone: "muted";
     in property <bool> badge-dot: false;
     in property <bool> badge-dot-filled: true;
+    in property <bool> subtle: false;
+    in property <bool> header-divider: false;
+    in property <length> content-padding: 15px;
+    in property <length> content-spacing: 11px;
+
+    border-radius: Theme.radius-card;
+    background: root.subtle ? Theme.bg-card-subtle : Theme.bg-card;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+
+    animate background, border-color { duration: 150ms; }
+
+    VerticalLayout {
+        padding: root.content-padding;
+        spacing: root.content-spacing;
+
+        if root.title != "": VerticalLayout {
+            spacing: 10px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 10px;
+
+                Text {
+                    text: root.title;
+                    font-size: 13.5px;
+                    font-weight: 700;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+
+                if root.badge-text != "": StatusPill {
+                    text: root.badge-text;
+                    tone: root.badge-tone;
+                    show-dot: root.badge-dot;
+                    filled-dot: root.badge-dot-filled;
+                }
+            }
+
+            if root.header-divider: HairlineDivider { }
+        }
+
+        @children
+    }
+}
+
+export component VitalCard inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit: "";
+    in property <string> sublabel: "";
+    in property <string> corner-note: "";
+    in property <color> accent-color: Theme.metric-scan;
+    in property <float> progress: 1.0;
+    in property <bool> warn: false;
+
+    property <color> tone-color: root.warn ? Theme.warn : root.accent-color;
+    property <float> clamped-progress: clamp(root.progress, 0.0, 1.0);
 
     border-radius: Theme.radius-card;
     background: Theme.bg-card;
     border-width: 1px;
-    border-color: Theme.border-subtle;
-    drop-shadow-blur: 14px;
-    drop-shadow-offset-y: 3px;
-    drop-shadow-color: Theme.shadow-card;
+    border-color: root.warn ? Theme.warn-border : Theme.border-subtle;
+    clip: true;
 
-    animate background, border-color { duration: 180ms; }
+    animate background, border-color { duration: 150ms; }
 
     VerticalLayout {
-        padding: 16px;
-        spacing: 12px;
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 12px;
+        padding-bottom: 10px;
+        spacing: 6px;
 
-        if root.title != "": HorizontalLayout {
+        HorizontalLayout {
             alignment: space-between;
-            spacing: 10px;
+            spacing: 6px;
 
-            Text {
-                text: root.title;
-                font-size: 14.5px;
-                font-weight: 700;
-                color: Theme.text-primary;
-                vertical-alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+
+                VerticalLayout {
+                    alignment: center;
+                    StatusDot {
+                        tone: "custom";
+                        custom-color: root.tone-color;
+                        size: 6px;
+                    }
+                }
+
+                Text {
+                    text: root.label;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    color: Theme.text-secondary;
+                    vertical-alignment: center;
+                }
             }
 
-            if root.badge-text != "": StatusPill {
-                text: root.badge-text;
-                tone: root.badge-tone;
-                show-dot: root.badge-dot;
-                filled-dot: root.badge-dot-filled;
+            if root.corner-note != "": Text {
+                text: root.corner-note;
+                font-family: Theme.mono-font;
+                font-size: 10.5px;
+                color: Theme.text-muted;
+                vertical-alignment: center;
             }
         }
 
-        @children
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+
+            Text {
+                text: root.value;
+                font-family: Theme.display-font;
+                font-size: 27px;
+                font-weight: 300;
+                color: root.warn ? Theme.warn : Theme.text-primary;
+                vertical-alignment: bottom;
+            }
+
+            if root.unit != "": Text {
+                text: root.unit;
+                font-family: Theme.mono-font;
+                font-size: 12px;
+                font-weight: 500;
+                color: Theme.text-muted;
+                vertical-alignment: bottom;
+            }
+        }
+
+        if root.sublabel != "": Text {
+            text: root.sublabel;
+            font-size: 11px;
+            color: Theme.text-muted;
+            overflow: elide;
+        }
+    }
+
+    // Bottom semantic hairline progress bar
+    Rectangle {
+        x: 0px;
+        y: parent.height - 2px;
+        width: parent.width;
+        height: 2px;
+        background: Theme.divider;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width * root.clamped-progress;
+            height: 2px;
+            background: root.tone-color;
+            animate width, background { duration: 220ms; easing: ease-out; }
+        }
     }
 }
 
@@ -229,9 +505,9 @@ export component ActionButton inherits Rectangle {
     in property <bool> compact: false;
     callback clicked();
 
-    height: root.compact ? 28px : 34px;
+    height: root.compact ? 26px : 32px;
     border-radius: Theme.radius-control;
-    opacity: root.enabled ? 1.0 : 0.48;
+    opacity: root.enabled ? 1.0 : 0.45;
 
     property <bool> hovered: ta.has-hover && root.enabled;
     property <bool> pressed: ta.pressed && root.enabled;
@@ -239,18 +515,18 @@ export component ActionButton inherits Rectangle {
     background: root.variant == "primary" ? (
         root.pressed ? Theme.accent-pressed : root.hovered ? Theme.accent-hover : Theme.accent
     ) : root.variant == "danger" ? (
-        root.pressed ? Theme.danger-border : root.hovered ? Theme.danger-soft : Theme.bg-card
+        root.pressed ? Theme.danger-border : root.hovered ? Theme.danger-soft : transparent
     ) : root.variant == "subtle" ? (
-        root.pressed ? Theme.bg-surface-hover : root.hovered ? Theme.bg-surface : transparent
+        root.pressed ? Theme.bg-press : root.hovered ? Theme.bg-hover : transparent
     ) : (
-        root.pressed ? Theme.border-subtle : root.hovered ? Theme.bg-surface-hover : Theme.bg-surface
+        root.pressed ? Theme.bg-surface-hover : root.hovered ? Theme.bg-surface-hover : Theme.bg-surface
     );
 
     border-width: root.variant == "primary" || root.variant == "subtle" ? 0px : 1px;
     border-color: root.variant == "danger" ? Theme.danger-border
         : root.hovered ? Theme.border-strong : Theme.border-subtle;
 
-    animate background, border-color, opacity { duration: 120ms; easing: ease-out; }
+    animate background, border-color, opacity { duration: 110ms; easing: ease-out; }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -259,14 +535,14 @@ export component ActionButton inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: root.compact ? 10px : 14px;
-        padding-right: root.compact ? 10px : 14px;
-        spacing: 7px;
+        padding-left: root.compact ? 9px : 12px;
+        padding-right: root.compact ? 9px : 12px;
+        spacing: 6px;
         alignment: center;
 
         Text {
             text: root.label;
-            font-size: root.compact ? 12px : 13px;
+            font-size: root.compact ? 11.5px : 12.5px;
             font-weight: root.variant == "primary" ? 700 : 600;
             color: root.variant == "primary" ? Theme.accent-fg
                 : root.variant == "danger" ? Theme.danger
@@ -276,25 +552,9 @@ export component ActionButton inherits Rectangle {
 
         if root.shortcut != "": VerticalLayout {
             alignment: center;
-            Rectangle {
-                height: 18px;
-                border-radius: 5px;
-                background: root.variant == "primary" ? #ffffff26 : Theme.bg-card;
-                border-width: root.variant == "primary" ? 0px : 1px;
-                border-color: Theme.border-subtle;
-
-                HorizontalLayout {
-                    padding-left: 5px;
-                    padding-right: 5px;
-                    Text {
-                        text: root.shortcut;
-                        font-family: Theme.mono-font;
-                        font-size: 10px;
-                        font-weight: 700;
-                        color: root.variant == "primary" ? Theme.accent-fg : Theme.text-muted;
-                        vertical-alignment: center;
-                    }
-                }
+            KeyCap {
+                text: root.shortcut;
+                inverted: root.variant == "primary";
             }
         }
     }
@@ -306,26 +566,26 @@ export component ToggleSwitch inherits Rectangle {
     in property <bool> interactive: true;
     callback toggled(bool);
 
-    width: 42px;
-    height: 24px;
-    border-radius: 12px;
+    width: 38px;
+    height: 20px;
+    border-radius: 10px;
     background: root.checked ? Theme.accent : Theme.toggle-off;
     opacity: root.enabled ? 1.0 : 0.45;
 
-    animate background, opacity { duration: 160ms; easing: ease-out; }
+    animate background, opacity { duration: 150ms; easing: ease-out; }
 
     Rectangle {
-        width: 18px;
-        height: 18px;
-        border-radius: 9px;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
         y: 3px;
         x: root.checked ? 21px : 3px;
         background: Theme.toggle-knob;
-        drop-shadow-blur: 4px;
+        drop-shadow-blur: 3px;
         drop-shadow-offset-y: 1px;
         drop-shadow-color: Theme.shadow-knob;
 
-        animate x { duration: 160ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+        animate x { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
     }
 
     if root.interactive: TouchArea {
@@ -343,18 +603,18 @@ export component ToggleRow inherits Rectangle {
     in property <string> description: "";
     in-out property <bool> checked: false;
     in property <bool> enabled: true;
-    in property <bool> recessed: true;
+    in property <bool> recessed: false;
     callback toggled(bool);
 
-    border-radius: Theme.radius-tile;
+    border-radius: Theme.radius-control;
     background: root.recessed
-        ? (row-ta.pressed && root.enabled ? Theme.border-subtle : (row-ta.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-surface))
-        : (row-ta.pressed && root.enabled ? Theme.bg-surface-hover : (row-ta.has-hover && root.enabled ? Theme.bg-surface : transparent));
+        ? (row-ta.pressed && root.enabled ? Theme.bg-surface-hover : (row-ta.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-surface))
+        : (row-ta.pressed && root.enabled ? Theme.bg-press : (row-ta.has-hover && root.enabled ? Theme.bg-hover : transparent));
     border-width: root.recessed ? 1px : 0px;
     border-color: root.checked && root.enabled ? Theme.accent-border : Theme.border-subtle;
-    opacity: root.enabled ? 1.0 : 0.55;
+    opacity: root.enabled ? 1.0 : 0.52;
 
-    animate background, border-color, opacity { duration: 140ms; }
+    animate background, border-color, opacity { duration: 120ms; }
 
     row-ta := TouchArea {
         enabled: root.enabled;
@@ -366,10 +626,10 @@ export component ToggleRow inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
-        padding-top: 9px;
-        padding-bottom: 9px;
+        padding-left: root.recessed ? 11px : 8px;
+        padding-right: root.recessed ? 11px : 8px;
+        padding-top: 8px;
+        padding-bottom: 8px;
         spacing: 12px;
 
         VerticalLayout {
@@ -380,7 +640,7 @@ export component ToggleRow inherits Rectangle {
 
             Text {
                 text: root.label;
-                font-size: 13px;
+                font-size: 12.5px;
                 font-weight: 600;
                 color: Theme.text-primary;
                 wrap: word-wrap;
@@ -412,8 +672,8 @@ export component SegmentedChoice inherits Rectangle {
     in property <bool> enabled: true;
     callback changed(bool);
 
-    height: 36px;
-    border-radius: 10px;
+    height: 32px;
+    border-radius: Theme.radius-control;
     background: Theme.bg-surface;
     border-width: 1px;
     border-color: Theme.border-subtle;
@@ -421,13 +681,15 @@ export component SegmentedChoice inherits Rectangle {
 
     HorizontalLayout {
         padding: 3px;
-        spacing: 4px;
+        spacing: 3px;
 
         Rectangle {
             horizontal-stretch: 1;
-            border-radius: 7px;
-            background: !root.second-selected ? Theme.accent : (ta-a.has-hover && root.enabled ? Theme.bg-surface-hover : transparent);
-            animate background { duration: 150ms; easing: ease-out; }
+            border-radius: 4px;
+            background: !root.second-selected ? Theme.bg-card : (ta-a.has-hover && root.enabled ? Theme.bg-hover : transparent);
+            border-width: !root.second-selected ? 1px : 0px;
+            border-color: Theme.border-strong;
+            animate background { duration: 130ms; easing: ease-out; }
 
             ta-a := TouchArea {
                 enabled: root.enabled;
@@ -442,9 +704,9 @@ export component SegmentedChoice inherits Rectangle {
 
             Text {
                 text: root.first-label;
-                font-size: 12.5px;
+                font-size: 12px;
                 font-weight: !root.second-selected ? 700 : 500;
-                color: !root.second-selected ? Theme.accent-fg : Theme.text-secondary;
+                color: !root.second-selected ? Theme.accent : Theme.text-secondary;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -452,9 +714,11 @@ export component SegmentedChoice inherits Rectangle {
 
         Rectangle {
             horizontal-stretch: 1;
-            border-radius: 7px;
-            background: root.second-selected ? Theme.accent : (ta-b.has-hover && root.enabled ? Theme.bg-surface-hover : transparent);
-            animate background { duration: 150ms; easing: ease-out; }
+            border-radius: 4px;
+            background: root.second-selected ? Theme.bg-card : (ta-b.has-hover && root.enabled ? Theme.bg-hover : transparent);
+            border-width: root.second-selected ? 1px : 0px;
+            border-color: Theme.border-strong;
+            animate background { duration: 130ms; easing: ease-out; }
 
             ta-b := TouchArea {
                 enabled: root.enabled;
@@ -469,9 +733,9 @@ export component SegmentedChoice inherits Rectangle {
 
             Text {
                 text: root.second-label;
-                font-size: 12.5px;
+                font-size: 12px;
                 font-weight: root.second-selected ? 700 : 500;
-                color: root.second-selected ? Theme.accent-fg : Theme.text-secondary;
+                color: root.second-selected ? Theme.accent : Theme.text-secondary;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -493,7 +757,7 @@ export component SmoothSlider inherits VerticalLayout {
         ? clamp((root.value - root.min) / (root.max - root.min), 0.0, 1.0)
         : 0.0;
 
-    spacing: 6px;
+    spacing: 5px;
 
     HorizontalLayout {
         alignment: space-between;
@@ -501,27 +765,27 @@ export component SmoothSlider inherits VerticalLayout {
 
         Text {
             text: root.label;
-            font-size: 13px;
+            font-size: 12.5px;
             font-weight: 600;
             color: root.enabled ? Theme.text-primary : Theme.text-muted;
             vertical-alignment: center;
         }
 
         Rectangle {
-            height: 22px;
-            border-radius: 6px;
+            height: 20px;
+            border-radius: Theme.radius-chip;
             background: Theme.accent-soft;
             border-width: 1px;
             border-color: Theme.accent-border;
             opacity: root.enabled ? 1.0 : 0.5;
 
             HorizontalLayout {
-                padding-left: 8px;
-                padding-right: 8px;
+                padding-left: 7px;
+                padding-right: 7px;
                 Text {
                     text: root.value-label;
                     font-family: Theme.mono-font;
-                    font-size: 11.5px;
+                    font-size: 11px;
                     font-weight: 700;
                     color: Theme.accent;
                     vertical-alignment: center;
@@ -531,7 +795,7 @@ export component SmoothSlider inherits VerticalLayout {
     }
 
     track-box := Rectangle {
-        height: 24px;
+        height: 22px;
         opacity: root.enabled ? 1.0 : 0.45;
 
         // Track background
@@ -539,8 +803,8 @@ export component SmoothSlider inherits VerticalLayout {
             x: 8px;
             y: 9px;
             width: parent.width - 16px;
-            height: 6px;
-            border-radius: 3px;
+            height: 4px;
+            border-radius: 2px;
             background: Theme.slider-track;
         }
 
@@ -549,14 +813,14 @@ export component SmoothSlider inherits VerticalLayout {
             x: 8px;
             y: 9px;
             width: (parent.width - 16px) * root.ratio;
-            height: 6px;
-            border-radius: 3px;
+            height: 4px;
+            border-radius: 2px;
             background: Theme.accent;
         }
 
         // Thumb
         Rectangle {
-            width: slider-ta.pressed ? 18px : (slider-ta.has-hover ? 17px : 16px);
+            width: slider-ta.pressed ? 17px : (slider-ta.has-hover ? 16px : 14px);
             height: self.width;
             border-radius: self.width / 2;
             x: 8px + (parent.width - 16px) * root.ratio - self.width / 2;
@@ -564,7 +828,7 @@ export component SmoothSlider inherits VerticalLayout {
             background: Theme.toggle-knob;
             border-width: 2px;
             border-color: Theme.accent;
-            drop-shadow-blur: 5px;
+            drop-shadow-blur: 4px;
             drop-shadow-offset-y: 1px;
             drop-shadow-color: Theme.shadow-knob;
 
@@ -609,7 +873,7 @@ export component SmoothSlider inherits VerticalLayout {
 
     if root.hint != "": Text {
         text: root.hint;
-        font-size: 11.5px;
+        font-size: 11px;
         color: Theme.text-muted;
         wrap: word-wrap;
     }
@@ -624,17 +888,17 @@ export component NumberStepper inherits VerticalLayout {
     callback decrement();
     callback increment();
 
-    spacing: 5px;
+    spacing: 4px;
 
-    Text {
+    if root.label != "": Text {
         text: root.label;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         color: root.enabled ? Theme.text-secondary : Theme.text-muted;
     }
 
     Rectangle {
-        height: 34px;
+        height: 32px;
         border-radius: Theme.radius-control;
         background: Theme.bg-input;
         border-width: 1px;
@@ -642,18 +906,19 @@ export component NumberStepper inherits VerticalLayout {
         opacity: root.enabled ? 1.0 : 0.48;
         clip: true;
 
-        animate border-color { duration: 130ms; }
+        animate border-color { duration: 120ms; }
 
         HorizontalLayout {
-            padding: 4px;
+            padding: 3px;
             spacing: 4px;
 
             // Minus button
             Rectangle {
-                width: 26px;
-                height: 26px;
-                border-radius: 6px;
-                background: minus-ta.pressed ? Theme.border-subtle : (minus-ta.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-surface);
+                width: 24px;
+                height: 24px;
+                border-radius: 4px;
+                background: minus-ta.pressed && root.enabled ? Theme.bg-press
+                    : (minus-ta.has-hover && root.enabled ? Theme.bg-hover : transparent);
 
                 minus-ta := TouchArea {
                     enabled: root.enabled;
@@ -663,9 +928,9 @@ export component NumberStepper inherits VerticalLayout {
 
                 Text {
                     text: "−";
-                    font-size: 14px;
+                    font-size: 13.5px;
                     font-weight: 700;
-                    color: Theme.text-primary;
+                    color: Theme.text-secondary;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -689,7 +954,7 @@ export component NumberStepper inherits VerticalLayout {
                     enabled: root.enabled;
                     single-line: true;
                     font-family: Theme.mono-font;
-                    font-size: 13px;
+                    font-size: 12.5px;
                     color: Theme.text-primary;
                     selection-background-color: Theme.selection-bg;
                     selection-foreground-color: Theme.text-primary;
@@ -701,17 +966,18 @@ export component NumberStepper inherits VerticalLayout {
 
             if root.unit != "": Text {
                 text: root.unit;
-                font-size: 11.5px;
+                font-size: 11px;
                 color: Theme.text-muted;
                 vertical-alignment: center;
             }
 
             // Plus button
             Rectangle {
-                width: 26px;
-                height: 26px;
-                border-radius: 6px;
-                background: plus-ta.pressed ? Theme.border-subtle : (plus-ta.has-hover && root.enabled ? Theme.bg-surface-hover : Theme.bg-surface);
+                width: 24px;
+                height: 24px;
+                border-radius: 4px;
+                background: plus-ta.pressed && root.enabled ? Theme.bg-press
+                    : (plus-ta.has-hover && root.enabled ? Theme.bg-hover : transparent);
 
                 plus-ta := TouchArea {
                     enabled: root.enabled;
@@ -721,9 +987,9 @@ export component NumberStepper inherits VerticalLayout {
 
                 Text {
                     text: "+";
-                    font-size: 14px;
+                    font-size: 13.5px;
                     font-weight: 700;
-                    color: Theme.text-primary;
+                    color: Theme.text-secondary;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -740,17 +1006,17 @@ export component LabeledInput inherits VerticalLayout {
     in property <bool> enabled: true;
     callback edited(string);
 
-    spacing: 5px;
+    spacing: 4px;
 
     Text {
         text: root.label;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         color: root.enabled ? Theme.text-secondary : Theme.text-muted;
     }
 
     Rectangle {
-        height: 34px;
+        height: 32px;
         border-radius: Theme.radius-control;
         background: Theme.bg-input;
         border-width: 1px;
@@ -758,7 +1024,7 @@ export component LabeledInput inherits VerticalLayout {
         opacity: root.enabled ? 1.0 : 0.48;
         clip: true;
 
-        animate border-color { duration: 130ms; }
+        animate border-color { duration: 120ms; }
 
         TouchArea {
             enabled: root.enabled;
@@ -772,7 +1038,7 @@ export component LabeledInput inherits VerticalLayout {
             height: parent.height;
             text: root.placeholder;
             font-family: root.monospace ? Theme.mono-font : Theme.ui-font;
-            font-size: 12.5px;
+            font-size: 12px;
             color: Theme.text-muted;
             vertical-alignment: center;
             overflow: elide;
@@ -796,7 +1062,7 @@ export component LabeledInput inherits VerticalLayout {
                 enabled: root.enabled;
                 single-line: true;
                 font-family: root.monospace ? Theme.mono-font : Theme.ui-font;
-                font-size: 13px;
+                font-size: 12.5px;
                 color: Theme.text-primary;
                 selection-background-color: Theme.selection-bg;
                 selection-foreground-color: Theme.text-primary;
@@ -814,109 +1080,74 @@ export component LabeledInput inherits VerticalLayout {
     }
 }
 
-export component MetricTile inherits Rectangle {
+export component FilterChip inherits Rectangle {
     in property <string> label;
-    in property <string> value;
-    in property <string> sublabel: "";
-    in property <bool> warn: false;
-
-    border-radius: Theme.radius-tile;
-    background: Theme.bg-surface;
-    border-width: 1px;
-    border-color: root.warn ? Theme.warn-border : Theme.border-subtle;
-
-    VerticalLayout {
-        padding: 13px;
-        spacing: 4px;
-
-        Text {
-            text: root.label;
-            font-size: 12px;
-            font-weight: 500;
-            color: Theme.text-secondary;
-        }
-
-        Text {
-            text: root.value;
-            font-family: Theme.mono-font;
-            font-size: 24px;
-            font-weight: 700;
-            color: root.warn ? Theme.warn : Theme.accent;
-        }
-
-        if root.sublabel != "": Text {
-            text: root.sublabel;
-            font-size: 11px;
-            color: Theme.text-muted;
-        }
-    }
-}
-
-export component NavButton inherits Rectangle {
-    in property <string> label;
-    in property <string> icon-commands;
     in property <bool> active: false;
-    in property <bool> show-badge-dot: false;
-    in property <bool> badge-warn: false;
+    in property <string> tone: "accent"; // "accent" | "warn"
     callback clicked();
 
-    height: 40px;
-    border-radius: 10px;
-    background: root.active ? Theme.accent-soft : (nav-ta.has-hover ? Theme.bg-surface-hover : transparent);
+    property <color> active-fg: root.tone == "warn" ? Theme.warn : Theme.accent;
+    property <color> active-bg: root.tone == "warn" ? Theme.warn-soft : Theme.accent-soft;
+    property <color> active-border: root.tone == "warn" ? Theme.warn-border : Theme.accent-border;
 
-    animate background { duration: 140ms; easing: ease-out; }
+    height: 24px;
+    border-radius: Theme.radius-chip;
+    background: root.active ? root.active-bg : (chip-ta.has-hover ? Theme.bg-hover : transparent);
+    border-width: 1px;
+    border-color: root.active ? root.active-border : Theme.border-subtle;
+    animate background, border-color { duration: 110ms; }
 
-    nav-ta := TouchArea {
+    chip-ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 
-    // Active left pill indicator
-    Rectangle {
-        x: 3px;
-        y: root.active ? 9px : 18px;
-        width: 3px;
-        height: root.active ? 22px : 4px;
-        border-radius: 2px;
-        background: root.active ? Theme.accent : transparent;
-        animate height, y, background { duration: 160ms; easing: ease-out; }
-    }
-
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 12px;
-        spacing: 10px;
-
-        VerticalLayout {
-            alignment: center;
-            Path {
-                width: 16px;
-                height: 16px;
-                viewbox-width: 24;
-                viewbox-height: 24;
-                stroke: root.active ? Theme.accent : Theme.text-secondary;
-                stroke-width: 2px;
-                commands: root.icon-commands;
-            }
-        }
+        padding-left: 9px;
+        padding-right: 9px;
 
         Text {
-            horizontal-stretch: 1;
             text: root.label;
-            font-size: 13.5px;
+            font-size: 11.5px;
             font-weight: root.active ? 700 : 500;
-            color: root.active ? Theme.accent : Theme.text-primary;
+            color: root.active ? root.active-fg : Theme.text-secondary;
             vertical-alignment: center;
         }
+    }
+}
 
-        if root.show-badge-dot: VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 7px;
-                height: 7px;
-                border-radius: 3.5px;
-                background: root.badge-warn ? Theme.warn : Theme.accent;
-            }
-        }
+export component KeyValueRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    // tone: "default" | "accent" | "warn" | "danger" | "muted"
+    in property <string> tone: "default";
+    in property <bool> mono: false;
+
+    padding-top: 5px;
+    padding-bottom: 5px;
+    spacing: 10px;
+
+    Text {
+        text: root.label;
+        font-size: 12px;
+        color: Theme.text-secondary;
+        vertical-alignment: center;
+    }
+
+    Text {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        text: root.value;
+        font-family: root.mono ? Theme.mono-font : Theme.ui-font;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.tone == "accent" ? Theme.accent
+            : root.tone == "warn" ? Theme.warn
+            : root.tone == "danger" ? Theme.danger
+            : root.tone == "muted" ? Theme.text-muted
+            : Theme.text-primary;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        overflow: elide;
     }
 }
