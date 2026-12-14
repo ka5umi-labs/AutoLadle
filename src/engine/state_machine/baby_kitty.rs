@@ -78,16 +78,24 @@ pub(in crate::engine) fn kitty_target_current(
             && visible(action.id)
             && super::shaded_backdrop(frame, action.bounds, action.x, action.y);
     }
-    let has_target = cache
+    let Some(target) = cache
         .detect(action.id, frame)
         .and_then(|r| cache.action_rect(action.id, r))
-        .is_some_and(|r| r.contains(action.x, action.y));
-    if !has_target {
+    else {
+        return false;
+    };
+    if !target.contains(action.x, action.y) {
         return false;
     }
     match action.id {
         KITTY_ENTRY | "baby_kitty_reward_option" => !owner,
-        "baby_kitty_nest" => !owner && !visible("baby_kitty_reward_option"),
+        "baby_kitty_nest" => {
+            !owner
+                && !visible("baby_kitty_reward_option")
+                && super::same_scene_target(frame, action.bounds, target)
+                && safe_scene(frame.width, frame.height)
+                    .is_some_and(|scene| encloses(scene, target))
+        }
         "baby_kitty_prepare_tab" => owner && normal_tab_lit(frame) && visible("baby_kitty_album"),
         "baby_kitty_next" => owner && normal_tab_lit(frame) && visible("baby_kitty_away"),
         "baby_kitty_depart" => {
@@ -107,6 +115,10 @@ impl AutomationEngine {
         if v.wait_until(pending.next_observation()) {
             return Ok(None);
         }
+        self.pending = Some(PendingFollowUp {
+            anchor: None,
+            ..pending
+        });
         // Both targets require a fresh match within the center of the playable field.
         let Some(scene) = safe_scene(v.frame.width, v.frame.height) else {
             return Ok(None);
@@ -115,15 +127,7 @@ impl AutomationEngine {
             if let Some(hit) = v.hit(id)?
                 && encloses(scene, hit.rect)
             {
-                let action = Self::action(v, id, hit.rect, ActionKind::Click);
-                if action.is_some() {
-                    self.pending = Some(PendingFollowUp {
-                        last: v.now,
-                        scene_taps: pending.scene_taps + 1,
-                        ..pending
-                    });
-                }
-                return Ok(action);
+                return Ok(self.scene_click(v, pending, id, hit.rect));
             }
         }
         v.wait_until((v.now + CAMERA_PAN_SETTLE).min(pending.deadline()));

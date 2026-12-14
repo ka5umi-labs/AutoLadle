@@ -940,6 +940,11 @@ fn inspect_scale(frames: &Frames, permille: u32) -> Result<(usize, usize, Vec<St
             &resized
         };
         cache.prepare(frame.width, frame.height)?;
+        assert!(
+            cache.detect("baby_kitty_nest", frame).is_none(),
+            "false nest on {} @ {pct}%",
+            filename(n)
+        );
         let project =
             |r: Rect| original_point(r.x + r.width / 2, r.y + r.height / 2, frame, original);
         for l in LABELS {
@@ -1722,7 +1727,13 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
             .detect(entity, f)
             .and_then(|r| cache.action_rect(entity, r))
             .ok_or_else(|| problem(format!("missing {entity} on client{located}")))?;
-        let a = run.action(located, 1900)?;
+        let tap_ms = if matches!(event, Event::Frog) {
+            run.idle(located, 1900)?;
+            2150
+        } else {
+            1900
+        };
+        let a = run.action(located, tap_ms)?;
         assert_eq!(
             (a.kind, a.bounds),
             (ActionKind::Click, body),
@@ -1745,11 +1756,11 @@ fn reward_flows(corpus: &mut Corpus) -> Result<()> {
             inside(body_pixels, a.x, a.y + TOP),
             "{entity} tap on bubble/grass: {a:?}"
         );
-        run.click(popup, 1901, "claim_reward")?; // no waiting for entry cooldown or the next pan
+        run.click(popup, tap_ms + 1, "claim_reward")?; // no waiting for entry cooldown or the next pan
 
         // A completed claim starts a fresh ordinary ten-second entry cooldown.
-        run.idle(start, 11_900)?;
-        run.click(start, 11_901, id)?;
+        run.idle(start, tap_ms + 10_000)?;
+        run.click(start, tap_ms + 10_001, id)?;
 
         // Only the butterfly permits one HUD-validated fallback.
         let mut blind = Flow::new(run.corpus);
@@ -2351,7 +2362,7 @@ fn recipe_panel_dispatch_targets_the_button_core_never_the_grey_control() -> Res
 }
 
 #[test]
-fn frog_pan_hits_the_body_at_900_ms_at_both_zoom_levels_and_the_map_edge() -> Result<()> {
+fn frog_pan_confirms_the_body_at_both_zoom_levels_and_the_map_edge() -> Result<()> {
     let Some(mut corpus) = Corpus::open()? else {
         return Ok(());
     };
@@ -2381,12 +2392,14 @@ fn frog_pan_hits_the_body_at_900_ms_at_both_zoom_levels_and_the_map_edge() -> Re
             );
             let tick = |ms| now + Duration::from_millis(ms);
             assert!(observe(&mut engine, &cfg, &f, &corpus.cache, tick(899))?.is_none());
-            let a = observe(&mut engine, &cfg, &f, &corpus.cache, tick(900))?.ok_or_else(|| {
-                problem(format!(
-                    "{} @ {scale}‰: no frog body action after camera pan",
-                    filename(n)
-                ))
-            })?;
+            assert!(observe(&mut engine, &cfg, &f, &corpus.cache, tick(900))?.is_none());
+            let a =
+                observe(&mut engine, &cfg, &f, &corpus.cache, tick(1150))?.ok_or_else(|| {
+                    problem(format!(
+                        "{} @ {scale}‰: no frog body action after camera pan",
+                        filename(n)
+                    ))
+                })?;
             assert_eq!((a.id, a.kind), ("frog_entity", ActionKind::Click));
             let expected = corpus
                 .cache
@@ -3266,9 +3279,10 @@ fn snail_detections_on_older_hud_and_cat_play_recording() -> Result<()> {
 // Incident PNGs are already cropped to the game canvas. As with captures/,
 // private recordings are optional in a clean checkout.
 fn incident_frame(incident: &str, n: u32) -> Result<Option<FrameBuffer>> {
-    let dir = Path::new(ROOT)
-        .join("diagnostics/incidents")
-        .join(format!("20261207-{incident}"));
+    recorded_frame(&format!("20261207-{incident}"), n)
+}
+fn recorded_frame(incident: &str, n: u32) -> Result<Option<FrameBuffer>> {
+    let dir = Path::new(ROOT).join("diagnostics/incidents").join(incident);
     if !dir.try_exists()? {
         return Ok(None);
     }
@@ -3281,6 +3295,162 @@ fn incident_frame(incident: &str, n: u32) -> Result<Option<FrameBuffer>> {
     };
     assert!(frame.refresh_gray());
     Ok(Some(frame))
+}
+
+#[test]
+fn dec13_recipe_retries_on_the_first_scan_after_close_backoff() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut cfg = isolated();
+    cfg.features.auto_recipe_upgrade = true;
+    let mut engine = AutomationEngine::new();
+    let now = Instant::now();
+    // Scan times relative to f17, after the long press ended. f14..16 were
+    // probes while holding the mouse, not separate input opportunities.
+    for (incident, n, ms, close) in [
+        ("185015-close-limit", 17, 0, true),
+        ("185015-close-limit", 18, 1284, true),
+        ("185015-close-limit", 19, 2568, true),
+        ("185040-stall", 3, 7867, false),
+        ("185040-stall", 11, 17_505, false),
+        ("185040-stall", 12, 18_582, true),
+    ] {
+        let Some(f) = recorded_frame(&format!("20261213-{incident}"), n)? else {
+            return Ok(());
+        };
+        cache.prepare(f.width, f.height)?;
+        let action = observe(
+            &mut engine,
+            &cfg,
+            &f,
+            &cache,
+            now + Duration::from_millis(ms),
+        )?;
+        assert_eq!(
+            action.map(|a| (a.id, a.kind)),
+            close.then_some(("recipe_marker", ActionKind::ClickBackdrop)),
+            "{incident}/{n}"
+        );
+        if n == 19 {
+            assert_eq!(engine.take_diagnostic_notices(), ["关闭重试上限"]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dec13_kitty_waits_for_the_paw_to_stop_moving() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut cfg = isolated();
+    cfg.features.auto_daily_tasks = true;
+    cfg.tasks.baby_kitty_home = true;
+    for (incident, start, end) in [
+        ("175640-input", 2, 3),
+        ("175724-input", 18, 19),
+        ("175647-platform", 2, 9),
+    ] {
+        let mut engine = AutomationEngine::new();
+        let now = Instant::now();
+        for n in start..=end {
+            let Some(f) = recorded_frame(&format!("20261213-{incident}"), n)? else {
+                break;
+            };
+            cache.prepare(f.width, f.height)?;
+            if n > start {
+                let (r, score) = cache
+                    .detect_scored("baby_kitty_nest", &f)
+                    .ok_or_else(|| problem(format!("lost nest {incident}/{n}")))?;
+                println!("{incident}/{n} nest: {score:.4} {r:?}");
+                if n >= start + 2 {
+                    assert!(
+                        r.x.abs_diff(241) <= 2
+                            && r.y.abs_diff(440) <= 2
+                            && inside_safe_scene(&f, r)
+                    );
+                }
+            }
+            // Stop dispatch after entering the nest: the rest of the recording
+            // shows the untouched scene, not the menu a click would have opened.
+            if n <= start + 3 {
+                let at = now + Duration::from_secs(u64::from(n - start));
+                let action = observe(&mut engine, &cfg, &f, &cache, at)?;
+                let expected = match n - start {
+                    0 => Some("baby_kitty_entry"),
+                    3 => Some("baby_kitty_nest"),
+                    _ => None,
+                };
+                assert_eq!(action.map(|a| a.id), expected, "{incident}/{n}");
+                if let Some(a) = action.filter(|a| a.id == "baby_kitty_nest") {
+                    assert!(inside((240, 438, 342, 505), a.x, a.y));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dec13_rainy_frog_tracks_the_body_after_the_camera_moves() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.random_events.frog_prince = true;
+    cfg.privileges.ad_free_pass = true;
+    for (time, first, second) in [
+        ("181338", (318, 481), (308, 717)),
+        ("183338", (268, 476), (271, 618)),
+        ("183425", (242, 503), (277, 475)),
+    ] {
+        let incident = format!("20261213-{time}-sidebar-backoff");
+        let mut engine = AutomationEngine::new();
+        let now = Instant::now();
+        let Some(hud) = recorded_frame(&incident, 17)? else {
+            continue;
+        };
+        cache.prepare(hud.width, hud.height)?;
+        assert_eq!(
+            observe(&mut engine, &cfg, &hud, &cache, now)?.map(|a| a.id),
+            Some("frog_prince")
+        );
+        for (n, ms, (cx, cy)) in [(18, 1000, first), (19, 2300, second)] {
+            let f = recorded_frame(&incident, n)?.ok_or_else(|| problem(&incident))?;
+            let (raw, score) = cache
+                .detect_scored("frog_entity", &f)
+                .ok_or_else(|| problem(format!("lost frog {time}/{n}")))?;
+            let body = cache
+                .action_rect("frog_entity", raw)
+                .ok_or_else(|| problem("no frog core"))?;
+            println!("{time}/{n} frog: {score:.4} {body:?}");
+            assert!(inside_safe_scene(&f, raw) && inside_safe_scene(&f, body));
+            for y in body.y..body.y + body.height {
+                for x in body.x..body.x + body.width {
+                    let i = ((y * f.width + x) * 4) as usize;
+                    assert!(
+                        x.abs_diff(cx) <= 3 && y.abs_diff(cy) <= 3 && frog_skin(&f.rgba[i..i + 3]),
+                        "{time}/{n} ({x},{y})"
+                    );
+                }
+            }
+            let at = now + Duration::from_millis(ms);
+            assert!(observe(&mut engine, &cfg, &f, &cache, at)?.is_none());
+            // 183425 was panning continuously. For the two tap sequences,
+            // repeat each pose to represent a settled confirmation scan.
+            if time != "183425" || n == 19 {
+                let action = observe(
+                    &mut engine,
+                    &cfg,
+                    &f,
+                    &cache,
+                    at + Duration::from_millis(250),
+                )?;
+                assert_eq!(
+                    action.map(|a| (a.id, a.bounds)),
+                    Some(("frog_entity", body)),
+                    "{time}/{n}"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -4123,6 +4293,15 @@ fn baby_kitty_house_real_capture_replay() -> Result<()> {
             .collect::<Result<Vec<_>>>()?;
         for (i, frame) in resized.iter().take(KITTY_CAPTURES.len()).enumerate() {
             cache.prepare(frame.width, frame.height)?;
+            assert!(
+                cache.detect("frog_entity", frame).is_none(),
+                "false frog on kitty {i} @ {scale}"
+            );
+            assert_eq!(
+                cache.detect("baby_kitty_nest", frame).is_some(),
+                matches!(i, 2 | 3),
+                "nest on kitty {i} @ {scale}"
+            );
             for l in KITTY_LABELS
                 .iter()
                 .filter(|l| l.present.contains(&(i as u8)))
@@ -4181,6 +4360,7 @@ fn baby_kitty_house_real_capture_replay() -> Result<()> {
         for (step, (i, expected)) in [
             (0, Some("baby_kitty_entry")),
             (1, None),
+            (2, None), // first observation during the pan
             (2, Some("baby_kitty_nest")),
             (3, Some("baby_kitty_reward_option")),
             (4, Some("baby_kitty_finish")),

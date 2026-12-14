@@ -1037,6 +1037,7 @@ fn masked_entities_keep_their_score_on_replaced_backgrounds() -> TestResult {
         "frog_entity_close",
         "frog_entity_close_body",
         "frog_entity_mid_body",
+        "frog_entity_rain_body",
         "snail_entity",
         "snail_entity_body",
         "snail_entity_muffin_body",

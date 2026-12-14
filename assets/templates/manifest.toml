@@ -325,11 +325,13 @@ variants = ["claim_reward_arrows.png", "claim_reward_parchment.png", "jar_claim_
 
 # client7.png: (254,492,15,30), (254,504,15,18). Close: client-1796042770067477300.png
 # raw (253,711,34,67), (253,740,34,38). Mid: 23x26 bilinear resize of the close body.
+# Rain body: mean of aligned 34x38 canvas crops, reusing the close body mask.
+# 20261213: 183425/18 (223,471), /19 (258,443), 181338/19 (289,685), 183338/19 (252,586).
 # 气泡与身体用于定位；无气泡时匹配身体变体，两者仅点底部身体内部。
 [[templates]]
 id = "frog_entity"
 file = "frog_entity.png"
-variants = ["frog_entity_body.png", "frog_entity_close.png", "frog_entity_close_body.png", "frog_entity_mid_body.png"]
+variants = ["frog_entity_body.png", "frog_entity_close.png", "frog_entity_close_body.png", "frog_entity_mid_body.png", "frog_entity_rain_body.png"]
 threshold = 0.89
 requires_ad_free = true
 click_bottom_box = { width = 3, height = 2 }
@@ -637,9 +639,11 @@ source_scale = 1.02688172
 threshold = 0.8
 roi = { anchor = "FullNormalized", x = 0.855872, y = 0.359162, width = 0.128114, height = 0.300524 }
 
+# Close zoom after the pan: 20261213-175647/4 canvas (241,440,98,63).
 [[templates]]
 id = "baby_kitty_nest"
 file = "baby_kitty_nest.png"
+variants = ["baby_kitty_nest_close.png"]
 source_scale = 1.02688172
 threshold = 0.86
 roi = { anchor = "FullNormalized", x = 0.341637, y = 0.408377, width = 0.316726, height = 0.158115 }

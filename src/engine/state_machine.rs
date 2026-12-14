@@ -88,6 +88,7 @@ pub trait ActionExecutor {
 
 const PANEL_SETTLE: Duration = Duration::from_millis(750);
 const CAMERA_PAN_SETTLE: Duration = Duration::from_millis(900);
+const SCENE_CONFIRM: Duration = Duration::from_millis(250);
 const CLAIM_SETTLE: Duration = Duration::from_millis(1500);
 const SIDEBAR_BACKOFF: Duration = Duration::from_secs(45);
 const MAX_SCENE_TAPS: u8 = 3;
@@ -97,6 +98,8 @@ const DRAG_ATTEMPTS: u8 = 3;
 // Reserve a full attempt at dispatch, including for the last retry.
 const DRAG_PANEL_BUDGET: Duration = Duration::from_secs(55);
 const CLOSE_INTERVAL: Duration = Duration::from_millis(1200);
+const MAX_FAST_CLOSES: u8 = 3;
+const CLOSE_BACKOFF: Duration = Duration::from_secs(15);
 const OFFLINE_ENTRY: &str = "offline_reward_entry";
 const OFFLINE_ENTRY_WAIT: Duration = Duration::from_secs(2);
 const JAR_ENTRY: &str = "jar_fairy_entry";
@@ -221,15 +224,35 @@ fn encloses(scene: Rect, target: Rect) -> bool {
         && target.height <= scene.height - (target.y - scene.y)
 }
 
+// Ignore breathing and raster jitter, not a pan. Never click the remembered
+// rectangle: both observations must pass the current scene guards independently.
+fn same_scene_target(frame: &FrameBuffer, a: Rect, b: Rect) -> bool {
+    let jitter = (frame.width / 180).max(1);
+    a.x.abs_diff(b.x) <= jitter
+        && a.y.abs_diff(b.y) <= jitter
+        && a.width.abs_diff(b.width) <= jitter
+        && a.height.abs_diff(b.height) <= jitter
+}
+
 #[derive(Debug, Copy, Clone)]
 struct PendingFollowUp {
     entry: &'static str,
     started: Instant,
     last: Instant,
     scene_taps: u8,
+    anchor: Option<(Rect, Instant)>,
 }
 
 impl PendingFollowUp {
+    fn new(entry: &'static str, now: Instant) -> Self {
+        Self {
+            entry,
+            started: now,
+            last: now,
+            scene_taps: 0,
+            anchor: None,
+        }
+    }
     fn deadline(self) -> Instant {
         let ttl = match self.entry {
             OFFLINE_ENTRY => OFFLINE_ENTRY_WAIT,
@@ -245,7 +268,9 @@ impl PendingFollowUp {
         }
     }
     fn next_observation(self) -> Instant {
-        if self.entry == KITTY_ENTRY || scene_entity(self.entry).is_some() {
+        if let Some((_, at)) = self.anchor {
+            self.deadline().min(at + SCENE_CONFIRM)
+        } else if self.entry == KITTY_ENTRY || scene_entity(self.entry).is_some() {
             self.deadline().min(self.last + CAMERA_PAN_SETTLE)
         } else {
             self.deadline()
@@ -253,7 +278,7 @@ impl PendingFollowUp {
     }
 }
 
-/// Evidence of one uninterrupted modal episode, including recovery lockout.
+/// Evidence of one uninterrupted modal episode, including slow close retries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Panel {
     id: &'static str,
@@ -268,6 +293,13 @@ struct Panel {
     warned_drag: bool,
 }
 impl Panel {
+    fn close_interval(self) -> Duration {
+        if self.closes >= MAX_FAST_CLOSES {
+            CLOSE_BACKOFF
+        } else {
+            CLOSE_INTERVAL
+        }
+    }
     fn settled<D: ?Sized>(&self, v: &View<'_, D>, delay: Duration) -> bool {
         self.last.is_none_or(|last| !v.wait_until(last + delay))
     }
@@ -488,9 +520,15 @@ impl PlannedAction {
             ) {
                 p.last = Some(at);
             }
-            if p.closes == 3 && previous_panel.is_none_or(|old| old.id != p.id || old.closes < 3) {
+            if p.closes == MAX_FAST_CLOSES
+                && previous_panel.is_none_or(|old| old.id != p.id || old.closes < MAX_FAST_CLOSES)
+            {
                 engine.diagnostic_notices.push("关闭重试上限".into());
-                tracing::warn!(panel = p.id, "已达关闭重试上限；同一弹窗持续可见时不再输入");
+                tracing::warn!(
+                    panel = p.id,
+                    delay_secs = CLOSE_BACKOFF.as_secs(),
+                    "已达关闭重试上限；退避后重新确认弹窗再尝试关闭"
+                );
             }
         }
         match self.action.id {
@@ -738,7 +776,7 @@ impl AutomationEngine {
             },
             retry_delay: if let Some(p) = self.panel {
                 Some(if p.closes > 0 {
-                    CLOSE_INTERVAL
+                    p.close_interval()
                 } else {
                     match p.id {
                         "camera_shutter" => Duration::from_secs(3),
@@ -781,6 +819,21 @@ impl AutomationEngine {
         }
         self.outstanding = None;
         if let Err(error) = result {
+            // A changed scene before LEFTDOWN is not a successful input. Still
+            // charge the bounded kitty attempt and require a fresh observation.
+            let at = finished_at.max(plan.observed_at);
+            if plan.action.id == KITTY_ENTRY {
+                self.sidebar_reopen_at
+                    .insert(KITTY_ENTRY, at + SIDEBAR_BACKOFF);
+            } else if matches!(
+                plan.action.id,
+                "baby_kitty_nest" | "baby_kitty_reward_option"
+            ) && let Some(mut pending) = plan.pending
+            {
+                pending.last = at;
+                self.pending = Some(pending);
+                self.next_wake_at = Some(pending.next_observation());
+            }
             // A drag may have moved the toy before external interruption. Charge
             // this attempt, keep its episode deadline and re-observe after release.
             if matches!(plan.action.kind, ActionKind::DragOscillate { .. }) {
@@ -861,6 +914,30 @@ impl AutomationEngine {
             bounds,
         })
     }
+    fn scene_click<D: ?Sized>(
+        &mut self,
+        v: &View<'_, D>,
+        mut p: PendingFollowUp,
+        id: &'static str,
+        bounds: Rect,
+    ) -> Option<Action> {
+        if matches!(id, "frog_entity" | "baby_kitty_nest")
+            && !p
+                .anchor
+                .is_some_and(|(old, _)| same_scene_target(v.frame, old, bounds))
+        {
+            p.anchor = Some((bounds, v.now));
+            v.wait_until(p.next_observation());
+            self.pending = Some(p);
+            return None;
+        }
+        let action = Self::action(v, id, bounds, ActionKind::Click)?;
+        p.anchor = None;
+        p.last = v.now;
+        p.scene_taps += 1;
+        self.pending = Some(p);
+        Some(action)
+    }
     fn dismiss<D: VisionDetector + ?Sized>(
         &mut self,
         v: &View<'_, D>,
@@ -875,7 +952,7 @@ impl AutomationEngine {
         let immediate_close = p.closes == 0
             && (matches!(panel, "mail_marker" | "recipe_marker" | "coin_box_title")
                 || REWARDS.iter().any(|&(marker, _)| marker == panel));
-        if p.closes >= 3 || (!immediate_close && !p.settled(v, CLOSE_INTERVAL)) {
+        if !immediate_close && !p.settled(v, p.close_interval()) {
             return None;
         }
         let action = if let Some((id, hit)) = close {
@@ -912,7 +989,9 @@ impl AutomationEngine {
         // A rejected bright or malformed frame is not a dispatched close attempt.
         let p = self.open_panel(panel, v.now);
         p.last = Some(v.now);
-        p.closes += 1;
+        // Saturate rather than reset: never restart claims/upgrades on the same
+        // modal. Each slow probe still goes through all the guards above.
+        p.closes = (p.closes + 1).min(MAX_FAST_CLOSES);
         Some(action)
     }
     fn panel_click<D: ?Sized>(
@@ -968,12 +1047,7 @@ impl AutomationEngine {
             // An expanded facility menu covers the scene, even after a timed-out entry.
             self.pending = None;
             if enabled(v.c, KITTY_ENTRY) && self.ready(v, KITTY_ENTRY, true)? {
-                self.pending = Some(PendingFollowUp {
-                    entry: KITTY_ENTRY,
-                    started: v.now,
-                    last: v.now,
-                    scene_taps: 0,
-                });
+                self.pending = Some(PendingFollowUp::new(KITTY_ENTRY, v.now));
                 v.wait_until(v.now + CAMERA_PAN_SETTLE);
             }
             return Ok(None);
@@ -1294,12 +1368,8 @@ impl AutomationEngine {
                 && v.now.saturating_duration_since(p.started) < FOLLOW_TTL
                 && p.settled(v, Duration::from_secs(3))
             {
-                self.pending.get_or_insert(PendingFollowUp {
-                    entry: "camera_mission",
-                    started: v.now,
-                    last: v.now,
-                    scene_taps: 0,
-                });
+                self.pending
+                    .get_or_insert(PendingFollowUp::new("camera_mission", v.now));
                 return Ok(self.panel_click(v, "camera_shutter", "camera_shutter", hit));
             }
             return Ok(None);
@@ -1381,10 +1451,9 @@ impl AutomationEngine {
                 }
             }
             if !hud {
-                if self
-                    .panel
-                    .is_some_and(|p| p.id == "invite_popup_marker" && p.closes >= 3)
-                {
+                if self.panel.is_some_and(|p| {
+                    p.id == "invite_popup_marker" && !p.settled(v, p.close_interval())
+                }) {
                     return Ok(None);
                 }
                 if v.title(Title::Invite)?
@@ -1413,9 +1482,11 @@ impl AutomationEngine {
                 v.wait_until(p.deadline());
                 return Ok(None);
             };
-            if v.wait_until(p.next_observation())
-                || !(v.visible(p.entry)? || v.visible("collect_dishes")? || v.visible("upgrade")?)
-            {
+            if v.wait_until(p.next_observation()) {
+                return Ok(None);
+            }
+            self.pending = Some(PendingFollowUp { anchor: None, ..p });
+            if !(v.visible(p.entry)? || v.visible("collect_dishes")? || v.visible("upgrade")?) {
                 return Ok(None);
             }
             let Some(scene) = safe_scene(v.frame.width, v.frame.height) else {
@@ -1431,15 +1502,13 @@ impl AutomationEngine {
                 None
             };
             if let Some((id, bounds)) = target {
-                let action = Self::action(v, id, bounds, ActionKind::Click);
-                if action.is_some() {
-                    self.pending = Some(PendingFollowUp {
-                        last: v.now,
-                        scene_taps: p.scene_taps + 1,
-                        ..p
-                    });
-                }
-                return Ok(action);
+                return Ok(self.scene_click(v, p, id, bounds));
+            }
+            // At the south edge a tap can pan to a facility instead of opening
+            // the reward. Keep looking for the frog, never tap its old position.
+            if entity == "frog_entity" && p.scene_taps > 0 {
+                v.wait_until((v.now + CAMERA_PAN_SETTLE).min(p.deadline()));
+                return Ok(None);
             }
             if p.scene_taps == 0 && v.wait_until((p.last + CAMERA_PAN_SETTLE * 2).min(p.deadline()))
             {
@@ -1481,8 +1550,7 @@ impl AutomationEngine {
         }
         let p = *self.open_panel(marker, v.now);
         if marker == "travel_reward_popup" {
-            if p.closes >= 3
-                || p.exhausted(v.now)
+            if (p.closes == 0 && p.exhausted(v.now))
                 || v.wait_until(p.started + Duration::from_millis(500))
             {
                 return Ok(None);
@@ -1618,12 +1686,7 @@ impl AutomationEngine {
         if action.is_some() {
             v.cooldown_on_success = Some(id);
             if needs_follow(id) {
-                self.pending = Some(PendingFollowUp {
-                    entry: id,
-                    started: v.now,
-                    last: v.now,
-                    scene_taps: 0,
-                });
+                self.pending = Some(PendingFollowUp::new(id, v.now));
             }
         }
         Ok(action)
@@ -1854,7 +1917,9 @@ mod tests {
                         width: 24,
                         height: 42,
                     }
-                } else if id.ends_with("_entity") {
+                } else if id.ends_with("_entity")
+                    || matches!(id, "baby_kitty_nest" | "baby_kitty_reward_option")
+                {
                     ENTITY_HIT
                 } else {
                     HIT
@@ -2050,6 +2115,48 @@ mod tests {
         }
         kitty_frame(&mut r, false, 1);
         assert_eq!(r.tick(1000, &ready)?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_rejections_consume_only_scene_budget_and_require_fresh_confirmation() -> Result<()> {
+        let mut r = Rig::default();
+        r.rejected(1_000, &[KITTY_ENTRY], KITTY_ENTRY);
+        assert!(!r.engine.history.contains_key(KITTY_ENTRY));
+        assert_eq!(r.tick(45_999, &[KITTY_ENTRY])?, None);
+        r.action(46_000, &[KITTY_ENTRY])?;
+        let nest = &[KITTY_ENTRY, "baby_kitty_nest"];
+        for at in [46_900, 48_050, 49_200] {
+            assert_eq!(r.tick(at - 1, nest)?, None);
+            assert_eq!(r.tick(at, nest)?, None);
+            assert_eq!(r.tick(at + 249, nest)?, None);
+            r.rejected(at + 250, nest, "baby_kitty_nest");
+        }
+        assert_eq!(r.tick(50_350, nest)?, None);
+        assert!(r.engine.pending.is_none());
+        assert_eq!(r.tick(60_000, nest)?, None);
+        assert_eq!(r.tick(70_000, &["baby_kitty_reward_option"])?, None);
+        assert_eq!(r.inputs.0.len(), 1);
+        assert_eq!(r.action(350_350, &[KITTY_ENTRY])?.id, KITTY_ENTRY);
+        Ok(())
+    }
+
+    #[test]
+    fn kitty_retries_after_one_rejection_then_follows_the_menu_not_the_nest() -> Result<()> {
+        let mut r = Rig::default();
+        let nest = &["baby_kitty_nest"];
+        r.action(0, &[KITTY_ENTRY])?;
+        assert_eq!(r.tick(900, nest)?, None);
+        r.rejected(1150, nest, "baby_kitty_nest");
+        assert_eq!(r.tick(2050, nest)?, None);
+        assert_eq!(r.action(2300, nest)?.id, "baby_kitty_nest");
+        assert_eq!(
+            r.action(3200, &["baby_kitty_reward_option", "baby_kitty_nest"])?
+                .id,
+            "baby_kitty_reward_option"
+        );
+        assert_eq!(r.tick(4100, nest)?, None);
+        assert_eq!(r.tick(20_000, &[KITTY_ENTRY])?, None);
         Ok(())
     }
 
@@ -2254,9 +2361,11 @@ mod tests {
             assert_eq!(r.tick(ms + 1199, &layer)?, None);
         }
         assert_eq!(r.tick(4100, &layer)?, None);
+        backdrop(r.action(17_900, &layer)?);
+        backdrop(r.action(40_000, &layer)?); // still recoverable beyond PANEL_TTL
         r.engine.reset_context();
-        assert_eq!(r.tick(5000, &layer)?, None);
-        assert_eq!(r.tick(40_000, &layer)?, None);
+        assert_eq!(r.tick(50_000, &layer)?, None);
+        assert_eq!(r.tick(85_000, &layer)?, None);
         Ok(())
     }
 
@@ -2698,6 +2807,33 @@ mod tests {
     }
 
     #[test]
+    fn saturated_closes_probe_slowly_without_reopening_work_or_bypassing_guards() -> Result<()> {
+        let mut r = Rig::default();
+        let marker = &["recipe_marker"];
+        for ms in [0, 1200, 2400] {
+            backdrop(r.action(ms, marker)?);
+        }
+        assert_eq!(r.engine.take_diagnostic_notices(), ["关闭重试上限"]);
+        assert_eq!(
+            r.engine.next_wake_at(),
+            Some(r.start + Duration::from_millis(17_400))
+        );
+        let busy = &["recipe_marker", "recipe_upgrade_btn", "upgrade"];
+        assert_eq!(r.tick(17_399, busy)?, None);
+        r.frame.gray.fill(255);
+        assert_eq!(r.tick(17_400, busy)?, None);
+        r.frame.gray.fill(90);
+        r.rejected(17_401, busy, "recipe_marker");
+        backdrop(r.action(17_402, busy)?);
+        assert!(r.engine.take_diagnostic_notices().is_empty());
+        assert_eq!(r.tick(32_401, busy)?, None);
+        backdrop(r.action(32_402, busy)?);
+        assert_eq!(r.action(32_403, &["upgrade"])?.id, "upgrade");
+        backdrop(r.action(32_404, marker)?);
+        Ok(())
+    }
+
+    #[test]
     fn mail_closes_when_empty_recipe_until_gray() -> Result<()> {
         let mut r = Rig::default();
         assert_eq!(r.action(0, &["mail_banner"])?.id, "mail_banner");
@@ -2767,14 +2903,22 @@ mod tests {
             r.grant();
             r.action(0, &[entry])?;
             let screen = [entry, entity];
-            r.rejected(900, &screen, entity);
-            for ms in [900, 1800, 2700] {
+            let mut ms = 900;
+            for attempt in 0..3 {
+                if entry == "frog_prince" {
+                    assert_eq!(r.tick(ms, &screen)?, None);
+                    ms += 250;
+                }
+                if attempt == 0 {
+                    r.rejected(ms, &screen, entity);
+                }
                 assert_eq!(r.action(ms, &screen)?.bounds, ENTITY_HIT);
                 assert_eq!(r.tick(ms + 899, &screen)?, None);
+                ms += 900;
             }
-            assert_eq!(r.action(3600, &[entry, entity, "upgrade"])?.id, "upgrade");
-            assert_eq!(r.tick(48_599, &screen)?, None);
-            assert_eq!(r.action(48_600, &screen)?.id, entry);
+            assert_eq!(r.action(ms, &[entry, entity, "upgrade"])?.id, "upgrade");
+            assert_eq!(r.tick(ms + 44_999, &screen)?, None);
+            assert_eq!(r.action(ms + 45_000, &screen)?.id, entry);
         }
         Ok(())
     }
@@ -2850,25 +2994,48 @@ mod tests {
     }
 
     #[test]
+    fn frog_misses_after_a_tap_do_not_consume_taps_or_extend_the_follow_deadline() -> Result<()> {
+        let mut r = Rig::default();
+        r.grant();
+        let hud = &["frog_prince"];
+        let frog = &["frog_prince", "frog_entity"];
+        r.action(0, hud)?;
+        assert_eq!(r.tick(900, frog)?, None);
+        assert_eq!(r.tick(1149, frog)?, None);
+        assert_eq!(r.action(1150, frog)?.id, "frog_entity");
+        assert_eq!(r.tick(2050, hud)?, None);
+        assert_eq!(r.tick(3100, frog)?, None);
+        assert_eq!(r.tick(3350, hud)?, None);
+        assert_eq!(r.tick(4000, frog)?, None);
+        assert_eq!(r.action(4250, frog)?.id, "frog_entity");
+        assert_eq!(r.tick(9999, hud)?, None);
+        assert_eq!(r.tick(10_000, frog)?, None);
+        assert_eq!(r.tick(54_999, hud)?, None);
+        assert_eq!(r.action(55_000, hud)?.id, "frog_prince");
+        Ok(())
+    }
+
+    #[test]
     fn reward_after_final_attempt_can_preempt_failure_while_button_fades_in() -> Result<()> {
         let mut r = Rig::default();
         r.grant();
         r.action(0, &["frog_prince"])?;
-        for ms in [900, 1800, 2700] {
+        for ms in [1150, 2300, 3450] {
+            assert_eq!(r.tick(ms - 250, &["frog_prince", "frog_entity"])?, None);
             assert_eq!(
                 r.action(ms, &["frog_prince", "frog_entity"])?.id,
                 "frog_entity"
             );
         }
-        assert_eq!(r.tick(3600, &["frog_reward_marker", "frog_entity"])?, None);
+        assert_eq!(r.tick(4350, &["frog_reward_marker", "frog_entity"])?, None);
         assert!(r.engine.pending.is_none());
         assert!(!r.engine.sidebar_reopen_at.contains_key("frog_prince"));
         assert_eq!(
-            r.action(3601, &["frog_reward_marker", "claim_reward"])?.id,
+            r.action(4351, &["frog_reward_marker", "claim_reward"])?.id,
             "claim_reward"
         );
-        assert_eq!(r.tick(13_600, &["frog_prince"])?, None);
-        assert_eq!(r.action(13_601, &["frog_prince"])?.id, "frog_prince");
+        assert_eq!(r.tick(14_350, &["frog_prince"])?, None);
+        assert_eq!(r.action(14_351, &["frog_prince"])?.id, "frog_prince");
         Ok(())
     }
 
@@ -3267,7 +3434,9 @@ mod tests {
                 backdrop(r.action(ms, &visible)?);
                 assert_eq!(r.tick(ms, &visible)?, None);
             }
-            assert_eq!(r.tick(60000, &visible)?, None);
+            assert_eq!(r.tick(17_599, &visible)?, None);
+            backdrop(r.action(17_600, &visible)?);
+            backdrop(r.action(60_000, &visible)?);
         }
         r.c.features.auto_popup_recovery = false;
         assert_eq!(r.tick(61000, &["store_marker", "upgrade"])?, None);
@@ -3786,9 +3955,12 @@ mod tests {
             r.grant();
             assert_eq!(r.action(0, &[entry])?.id, entry);
             assert_eq!(r.tick(900, &[entity])?, None); // entity alone is not a HUD
-            let targeted = r.action(901, &[entity, "upgrade"])?;
+            if entry == "frog_prince" {
+                assert_eq!(r.tick(901, &[entity, "upgrade"])?, None);
+            }
+            let targeted = r.action(1151, &[entity, "upgrade"])?;
             assert_eq!((targeted.id, targeted.bounds), (entity, ENTITY_HIT));
-            let reward = r.action(902, &[entry, entity, marker, "claim_reward"])?;
+            let reward = r.action(1152, &[entry, entity, marker, "claim_reward"])?;
             assert_eq!(reward.id, "claim_reward");
             assert!(r.engine.pending.is_none());
         }
