@@ -1,6 +1,7 @@
 //! Event-driven native Slint console. The UI draft lives on the main thread; only explicit
 //! commands cross into the worker. Zero timers, polling threads, or background capture loops.
 mod binding;
+mod chrome;
 mod fonts;
 mod samples;
 
@@ -144,7 +145,8 @@ impl Console {
         let theme = window.global::<Theme<'_>>();
         theme.set_ui_font(SharedString::from(fonts::detect_ui_font()));
         theme.set_mono_font(SharedString::from(fonts::detect_mono_font()));
-        theme.set_dark_mode(false);
+        theme.set_display_font(SharedString::from(fonts::detect_display_font()));
+        theme.set_dark_mode(chrome::detect_system_dark_mode());
 
         let state = window.global::<AppState<'_>>();
         state.set_logs(ModelRc::from(Rc::clone(&log_model)));
@@ -722,7 +724,9 @@ fn wire_callbacks(window: &AppWindow, console: &Rc<RefCell<Console>>) {
         state.on_toggle_theme(move || {
             if let Some(win) = win.upgrade() {
                 let theme = win.global::<Theme<'_>>();
-                theme.set_dark_mode(!theme.get_dark_mode());
+                let next_dark = !theme.get_dark_mode();
+                theme.set_dark_mode(next_dark);
+                chrome::apply_window_chrome(win.window(), next_dark);
             }
         });
     }
@@ -801,7 +805,25 @@ pub fn launch(config: AppConfig, path: PathBuf, log_path: Option<PathBuf>) -> Re
         return Ok(());
     }
 
-    window.run().map_err(|err| AppError::Ui(err.to_string()))
+    window.show().map_err(|err| AppError::Ui(err.to_string()))?;
+    let initial_dark = window.global::<Theme<'_>>().get_dark_mode();
+    chrome::apply_window_chrome(window.window(), initial_dark);
+
+    let chrome_win = window.as_weak();
+    if let Err(err) = slint::invoke_from_event_loop(move || {
+        if let Some(win) = chrome_win.upgrade() {
+            let dark = win.global::<Theme<'_>>().get_dark_mode();
+            chrome::apply_window_chrome(win.window(), dark);
+        }
+    }) {
+        tracing::debug!("未能调度 DWM 标题栏延时同步：{err}");
+    }
+
+    let run_res = slint::run_event_loop().map_err(|err| AppError::Ui(err.to_string()));
+    if let Err(err) = window.hide() {
+        tracing::debug!("隐藏主窗口时返回：{err}");
+    }
+    run_res
 }
 
 #[cfg(test)]

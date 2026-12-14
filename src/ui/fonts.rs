@@ -35,6 +35,12 @@ pub(super) fn detect_ui_font() -> &'static str {
     )
 }
 
+const DISPLAY_FONT_CANDIDATES: &[(&str, &str)] = &[
+    ("SegUIVar.ttf", "Segoe UI Variable"),
+    ("CascadiaMono.ttf", "Cascadia Mono"),
+    ("consola.ttf", "Consolas"),
+];
+
 pub(super) fn detect_mono_font() -> &'static str {
     let dir = windows_fonts_dir();
     select_font(
@@ -45,6 +51,12 @@ pub(super) fn detect_mono_font() -> &'static str {
         ],
         "Consolas",
     )
+}
+
+/// Prefer Segoe UI Variable for crisp Argus-style KPI numerals and metric readouts.
+pub(super) fn detect_display_font() -> &'static str {
+    let dir = windows_fonts_dir();
+    select_font(&dir, DISPLAY_FONT_CANDIDATES, "Microsoft YaHei UI")
 }
 
 #[cfg(test)]
@@ -72,6 +84,26 @@ mod tests {
         assert_eq!(
             select_font(dir.path(), candidates, "FallbackFont"),
             "Microsoft YaHei UI"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn selects_display_font_with_segoe_variable_priority() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        assert_eq!(
+            select_font(dir.path(), DISPLAY_FONT_CANDIDATES, "Microsoft YaHei UI"),
+            "Microsoft YaHei UI"
+        );
+        std::fs::write(dir.path().join("CascadiaMono.ttf"), b"stub")?;
+        assert_eq!(
+            select_font(dir.path(), DISPLAY_FONT_CANDIDATES, "Microsoft YaHei UI"),
+            "Cascadia Mono"
+        );
+        std::fs::write(dir.path().join("SegUIVar.ttf"), b"stub")?;
+        assert_eq!(
+            select_font(dir.path(), DISPLAY_FONT_CANDIDATES, "Microsoft YaHei UI"),
+            "Segoe UI Variable"
         );
         Ok(())
     }

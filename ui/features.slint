@@ -1,30 +1,41 @@
 import { Theme } from "theme.slint";
 import { AppState } from "state.slint";
 import {
+    HairlineDivider,
     NumberStepper,
-    SectionHeading,
+    PageHeader,
+    SectionGroup,
     SegmentedChoice,
     SmoothSlider,
+    StatusDot,
     StatusPill,
-    SurfaceCard,
     ToggleRow,
 } from "components.slint";
 
 export component FeaturesPage inherits VerticalLayout {
-    spacing: 16px;
+    spacing: 14px;
 
-    SectionHeading {
-        eyebrow: "02 / FEATURES";
+    PageHeader {
         title: "功能与特权";
-        subtitle: "选择自动执行的任务；修改草稿后点击底部「保存并热更新」立即生效。";
+        subtitle: "选择自动执行的任务与策略；修改草稿后点击底栏「保存并热更新」立即生效。";
+
+        VerticalLayout {
+            alignment: center;
+            StatusPill {
+                text: AppState.draft-ad-free-pass ? "免广特权已声明" : "安全锁定中";
+                tone: AppState.draft-ad-free-pass ? "accent" : "warn";
+                show-dot: true;
+            }
+        }
     }
 
-    // 1. Ad-free Privilege Card
-    SurfaceCard {
+    // 1. Ad-free Privilege Banner Group
+    SectionGroup {
         title: "免广告特权";
         badge-text: AppState.draft-ad-free-pass ? "权益已声明" : "安全锁定中";
         badge-tone: AppState.draft-ad-free-pass ? "accent" : "warn";
         badge-dot: true;
+        header-divider: true;
 
         ToggleRow {
             label: "我已在游戏中购买免广告特权";
@@ -36,20 +47,29 @@ export component FeaturesPage inherits VerticalLayout {
         }
 
         if !AppState.draft-ad-free-pass: Rectangle {
-            border-radius: 8px;
+            border-radius: Theme.radius-control;
             background: Theme.warn-soft;
             border-width: 1px;
             border-color: Theme.warn-border;
+            clip: true;
+
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 3px;
+                height: parent.height;
+                background: Theme.warn;
+            }
 
             HorizontalLayout {
-                padding-left: 12px;
+                padding-left: 13px;
                 padding-right: 12px;
                 padding-top: 8px;
                 padding-bottom: 8px;
 
                 Text {
                     text: "已锁定 · 青蛙王子、蝴蝶、活动蜗牛、罐子精灵、离线与双倍奖励及标记为免广的入口不会执行。";
-                    font-size: 12px;
+                    font-size: 11.5px;
                     color: Theme.warn;
                     wrap: word-wrap;
                 }
@@ -58,8 +78,10 @@ export component FeaturesPage inherits VerticalLayout {
     }
 
     // 2. Master Feature Switches
-    SurfaceCard {
+    SectionGroup {
         title: "挂机功能总开关";
+        header-divider: true;
+        content-spacing: 6px;
 
         HorizontalLayout {
             spacing: 12px;
@@ -83,6 +105,8 @@ export component FeaturesPage inherits VerticalLayout {
             }
         }
 
+        HairlineDivider { }
+
         HorizontalLayout {
             spacing: 12px;
 
@@ -104,6 +128,8 @@ export component FeaturesPage inherits VerticalLayout {
                 toggled(_) => { AppState.draft-edited(); }
             }
         }
+
+        HairlineDivider { }
 
         HorizontalLayout {
             spacing: 12px;
@@ -129,22 +155,23 @@ export component FeaturesPage inherits VerticalLayout {
     }
 
     // 3. Upgrade Mode & Long-Press Parameters
-    SurfaceCard {
+    SectionGroup {
         property <bool> upgrade-enabled: AppState.draft-auto-upgrade || AppState.draft-auto-recipe-upgrade;
         title: "设施与食谱升级";
         badge-text: upgrade-enabled ? (AppState.draft-upgrade-long-press ? "持续长按" : "单击模式") : "已停用";
         badge-tone: upgrade-enabled ? "accent" : "muted";
+        header-divider: true;
 
         HorizontalLayout {
             spacing: 14px;
 
             VerticalLayout {
                 horizontal-stretch: 1;
-                spacing: 6px;
+                spacing: 4px;
 
                 Text {
                     text: "操作方式";
-                    font-size: 12.5px;
+                    font-size: 12px;
                     font-weight: 600;
                     color: upgrade-enabled ? Theme.text-secondary : Theme.text-muted;
                 }
@@ -159,7 +186,7 @@ export component FeaturesPage inherits VerticalLayout {
             }
 
             NumberStepper {
-                width: 210px;
+                width: 200px;
                 label: "升级冷却";
                 unit: "ms";
                 value <=> AppState.draft-upgrade-cooldown-ms;
@@ -171,25 +198,25 @@ export component FeaturesPage inherits VerticalLayout {
         }
 
         if AppState.draft-upgrade-long-press: Rectangle {
-            border-radius: Theme.radius-tile;
+            border-radius: Theme.radius-control;
             background: Theme.bg-surface;
             border-width: 1px;
             border-color: Theme.border-subtle;
 
             VerticalLayout {
                 padding: 12px;
-                spacing: 10px;
+                spacing: 8px;
 
                 Text {
                     text: "一次按住，白闪和金闪期间继续升级。食谱连续三次确认灰态、设施连续四次确认卡片消失后松开，单次最长 45 秒。";
-                    font-size: 12.5px;
+                    font-size: 12px;
                     color: Theme.text-primary;
                     wrap: word-wrap;
                 }
 
                 Text {
                     text: "暂停、退出、窗口失焦或移开鼠标会立即中断长按。设施升级也会为可领取的离线收益和罐子精灵让位。";
-                    font-size: 11.5px;
+                    font-size: 11px;
                     color: Theme.text-muted;
                     wrap: word-wrap;
                 }
@@ -208,11 +235,13 @@ export component FeaturesPage inherits VerticalLayout {
         }
     }
 
-    // 4. Daily Tasks & Permanent Workflows (incl. Blue Sky Travel Agency)
-    SurfaceCard {
+    // 4. Daily Tasks & Permanent Workflows (incl. Blue Sky Travel Agency & Baby Kitty)
+    SectionGroup {
         title: "任务与常驻玩法";
         badge-text: AppState.draft-auto-daily-tasks ? "已启用" : "总开关已关闭";
         badge-tone: AppState.draft-auto-daily-tasks ? "accent" : "muted";
+        header-divider: true;
+        content-spacing: 6px;
 
         HorizontalLayout {
             spacing: 12px;
@@ -245,118 +274,108 @@ export component FeaturesPage inherits VerticalLayout {
             }
         }
 
-        Rectangle {
-            border-radius: Theme.radius-tile;
-            background: Theme.bg-surface;
-            border-width: 1px;
-            border-color: Theme.border-subtle;
+        HairlineDivider { }
+
+        HorizontalLayout {
+            spacing: 14px;
 
             VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                alignment: center;
 
-                HorizontalLayout {
-                    spacing: 14px;
+                ToggleRow {
+                    label: "蓝天旅行社";
+                    description: "自动领奖并按设定数量派出小猫。数量不足且无可派路线时自动刷新，有免广告特权时优先使用左侧按钮。";
+                    checked <=> AppState.draft-task-travel-agency;
+                    enabled: AppState.draft-auto-daily-tasks;
+                    toggled(_) => { AppState.draft-edited(); }
+                }
+            }
 
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        preferred-width: 0px;
-                        alignment: center;
+            VerticalLayout {
+                width: 168px;
+                alignment: center;
 
-                        ToggleRow {
-                            recessed: false;
-                            label: "蓝天旅行社";
-                            description: "自动领奖并按设定数量派出小猫。数量不足且无可派路线时自动刷新，有免广告特权时优先使用左侧按钮。";
-                            checked <=> AppState.draft-task-travel-agency;
-                            enabled: AppState.draft-auto-daily-tasks;
-                            toggled(_) => { AppState.draft-edited(); }
-                        }
-                    }
-
-                    VerticalLayout {
-                        width: 176px;
-                        alignment: center;
-
-                        NumberStepper {
-                            label: "同时派出小猫";
-                            unit: "只";
-                            value <=> AppState.draft-task-travel-max-cats;
-                            enabled: AppState.draft-auto-daily-tasks && AppState.draft-task-travel-agency;
-                            edited(_) => { AppState.draft-edited(); }
-                            decrement => { AppState.nudge-number("travel_max_cats", -1); }
-                            increment => { AppState.nudge-number("travel_max_cats", 1); }
-                        }
-                    }
+                NumberStepper {
+                    label: "同时派出小猫";
+                    unit: "只";
+                    value <=> AppState.draft-task-travel-max-cats;
+                    enabled: AppState.draft-auto-daily-tasks && AppState.draft-task-travel-agency;
+                    edited(_) => { AppState.draft-edited(); }
+                    decrement => { AppState.nudge-number("travel_max_cats", -1); }
+                    increment => { AppState.nudge-number("travel_max_cats", 1); }
                 }
             }
         }
 
-        Rectangle {
-            border-radius: Theme.radius-tile;
-            background: Theme.bg-surface;
-            border-width: 1px;
-            border-color: Theme.border-subtle;
+        HairlineDivider { }
+
+        HorizontalLayout {
+            spacing: 14px;
 
             VerticalLayout {
-                padding: 12px;
-                spacing: 10px;
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                alignment: center;
 
-                HorizontalLayout {
-                    spacing: 14px;
+                ToggleRow {
+                    label: "小奶猫的家";
+                    description: "检测到红车入口时自动跳转猫窝领奖、关闭相片并空装重派（普通页签）；按序巡检设定只数，旅行中自动跳过且不取消，完成后入口退避 5 分钟。";
+                    checked <=> AppState.draft-task-baby-kitty-home;
+                    enabled: AppState.draft-auto-daily-tasks;
+                    toggled(_) => { AppState.draft-edited(); }
+                }
+            }
 
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        preferred-width: 0px;
-                        alignment: center;
+            VerticalLayout {
+                width: 168px;
+                alignment: center;
 
-                        ToggleRow {
-                            recessed: false;
-                            label: "小奶猫的家";
-                            description: "检测到红车入口时自动跳转猫窝领奖、关闭相片并空装重派（普通页签）；按序巡检设定只数，旅行中自动跳过且不取消，完成后入口退避 5 分钟。";
-                            checked <=> AppState.draft-task-baby-kitty-home;
-                            enabled: AppState.draft-auto-daily-tasks;
-                            toggled(_) => { AppState.draft-edited(); }
-                        }
-                    }
-
-                    VerticalLayout {
-                        width: 176px;
-                        alignment: center;
-
-                        NumberStepper {
-                            label: "巡检旅行次数";
-                            unit: "只";
-                            value <=> AppState.draft-task-baby-kitty-trips;
-                            enabled: AppState.draft-auto-daily-tasks && AppState.draft-task-baby-kitty-home;
-                            edited(_) => { AppState.draft-edited(); }
-                            decrement => { AppState.nudge-number("baby_kitty_trips", -1); }
-                            increment => { AppState.nudge-number("baby_kitty_trips", 1); }
-                        }
-                    }
+                NumberStepper {
+                    label: "巡检旅行次数";
+                    unit: "只";
+                    value <=> AppState.draft-task-baby-kitty-trips;
+                    enabled: AppState.draft-auto-daily-tasks && AppState.draft-task-baby-kitty-home;
+                    edited(_) => { AppState.draft-edited(); }
+                    decrement => { AppState.nudge-number("baby_kitty_trips", -1); }
+                    increment => { AppState.nudge-number("baby_kitty_trips", 1); }
                 }
             }
         }
     }
 
     // 5. Random Events (Free + Ad-Free Exclusive)
-    SurfaceCard {
+    SectionGroup {
         title: "随机事件";
         badge-text: AppState.draft-auto-random-events ? "已启用" : "总开关已关闭";
         badge-tone: AppState.draft-auto-random-events ? "accent" : "muted";
+        header-divider: true;
+        content-spacing: 8px;
 
         Text {
             text: "开启免广、随机事件及对应开关后，优先领取离线收益和罐子精灵，再处理其他奖励、面板或主页操作。";
-            font-size: 12px;
+            font-size: 11.5px;
             color: Theme.text-secondary;
             wrap: word-wrap;
         }
 
         // Sub-group A: Free events
-        Text {
-            text: "常规事件（无需免广告）";
-            font-size: 12px;
-            font-weight: 700;
-            color: Theme.accent;
+        HorizontalLayout {
+            spacing: 6px;
+            padding-top: 2px;
+
+            VerticalLayout {
+                alignment: center;
+                StatusDot { tone: "accent"; size: 5px; }
+            }
+
+            Text {
+                text: "常规事件（无需免广告）";
+                font-size: 12px;
+                font-weight: 700;
+                color: Theme.accent;
+            }
         }
 
         HorizontalLayout {
@@ -382,6 +401,8 @@ export component FeaturesPage inherits VerticalLayout {
             }
         }
 
+        HairlineDivider { }
+
         HorizontalLayout {
             spacing: 12px;
 
@@ -404,6 +425,8 @@ export component FeaturesPage inherits VerticalLayout {
                 toggled(_) => { AppState.draft-edited(); }
             }
         }
+
+        HairlineDivider { }
 
         HorizontalLayout {
             spacing: 12px;
@@ -431,25 +454,38 @@ export component FeaturesPage inherits VerticalLayout {
         // Sub-group B: Ad-free exclusive recessed container
         Rectangle {
             property <bool> ad-events-enabled: AppState.draft-auto-random-events && AppState.draft-ad-free-pass;
-            border-radius: Theme.radius-tile;
+            border-radius: Theme.radius-control;
             background: AppState.draft-ad-free-pass ? Theme.bg-surface : Theme.warn-soft;
             border-width: 1px;
             border-color: AppState.draft-ad-free-pass ? Theme.border-subtle : Theme.warn-border;
 
             VerticalLayout {
                 padding: 12px;
-                spacing: 10px;
+                spacing: 6px;
 
                 HorizontalLayout {
                     alignment: space-between;
                     spacing: 8px;
+                    padding-bottom: 2px;
 
-                    Text {
-                        text: "免广告特权专属";
-                        font-size: 12.5px;
-                        font-weight: 700;
-                        color: AppState.draft-ad-free-pass ? Theme.accent : Theme.warn;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            StatusDot {
+                                tone: AppState.draft-ad-free-pass ? "accent" : "warn";
+                                size: 5px;
+                            }
+                        }
+
+                        Text {
+                            text: "免广告特权专属";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: AppState.draft-ad-free-pass ? Theme.accent : Theme.warn;
+                            vertical-alignment: center;
+                        }
                     }
 
                     if !AppState.draft-ad-free-pass: StatusPill {
@@ -459,13 +495,12 @@ export component FeaturesPage inherits VerticalLayout {
                 }
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 12px;
 
                     ToggleRow {
                         horizontal-stretch: 1;
                         preferred-width: 0px;
                         label: "青蛙王子";
-                        recessed: false;
                         checked <=> AppState.draft-event-frog-prince;
                         enabled: ad-events-enabled;
                         toggled(_) => { AppState.draft-edited(); }
@@ -475,21 +510,21 @@ export component FeaturesPage inherits VerticalLayout {
                         horizontal-stretch: 1;
                         preferred-width: 0px;
                         label: "蝴蝶";
-                        recessed: false;
                         checked <=> AppState.draft-event-butterfly;
                         enabled: ad-events-enabled;
                         toggled(_) => { AppState.draft-edited(); }
                     }
                 }
 
+                HairlineDivider { }
+
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 12px;
 
                     ToggleRow {
                         horizontal-stretch: 1;
                         preferred-width: 0px;
                         label: "活动蜗牛";
-                        recessed: false;
                         checked <=> AppState.draft-event-event-snail;
                         enabled: ad-events-enabled;
                         toggled(_) => { AppState.draft-edited(); }
@@ -499,21 +534,21 @@ export component FeaturesPage inherits VerticalLayout {
                         horizontal-stretch: 1;
                         preferred-width: 0px;
                         label: "离线收益";
-                        recessed: false;
                         checked <=> AppState.draft-event-offline-reward;
                         enabled: ad-events-enabled;
                         toggled(_) => { AppState.draft-edited(); }
                     }
                 }
 
+                HairlineDivider { }
+
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 12px;
 
                     ToggleRow {
                         horizontal-stretch: 1;
                         preferred-width: 0px;
                         label: "罐子精灵";
-                        recessed: false;
                         checked <=> AppState.draft-event-jar-fairy;
                         enabled: ad-events-enabled;
                         toggled(_) => { AppState.draft-edited(); }
@@ -523,7 +558,6 @@ export component FeaturesPage inherits VerticalLayout {
                         horizontal-stretch: 1;
                         preferred-width: 0px;
                         label: "双倍奖励";
-                        recessed: false;
                         checked <=> AppState.draft-event-double-reward;
                         enabled: ad-events-enabled;
                         toggled(_) => { AppState.draft-edited(); }
