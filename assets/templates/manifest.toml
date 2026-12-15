@@ -740,3 +740,124 @@ file = "baby_kitty_empty_vehicle.png"
 source_scale = 1.02688172
 threshold = 0.85
 roi = { anchor = "FullNormalized", x = 0.574733, y = 0.305, width = 0.119, height = 0.084 }
+
+# 每日免广：541×955 游戏画布；屏蔽剩余次数中的可变数字，不屏蔽 /5、/3。
+
+[[templates]]
+id = "daily_menu_hud"
+file = "daily_menu_hud.png"
+source_scale = 1.02688172
+threshold = 0.8
+roi = { anchor = "FullNormalized", x = 0.86321627, y = 0.67539267, width = 0.10905730, height = 0.05340314 }
+requires_ad_free = true
+
+[[templates]]
+id = "daily_gem_hud"
+file = "daily_gem_hud.png"
+source_scale = 1.02688172
+threshold = 0.76
+roi = { anchor = "FullNormalized", x = 0.42698706, y = 0.00418848, width = 0.22920518, height = 0.04502618 }
+requires_ad_free = true
+min_saturation = 0.18
+
+[[templates]]
+id = "daily_menu_panel"
+file = "daily_menu_panel.png"
+source_scale = 1.02688172
+threshold = 0.86
+roi = { anchor = "FullNormalized", x = 0.35489834, y = 0.18429319, width = 0.14232902, height = 0.07748691 }
+
+[[templates]]
+id = "daily_chest_entry"
+file = "daily_chest_entry.png"
+source_scale = 1.02688172
+threshold = 0.82
+roi = { anchor = "FullNormalized", x = 0.50462107, y = 0.18534031, width = 0.13863216, height = 0.07539267 }
+red_dot = { x = 36, y = 7, radius = 3 }
+requires_ad_free = true
+
+[[templates]]
+id = "daily_chest_page"
+file = "daily_chest_page.png"
+source_scale = 1.02688172
+threshold = 0.8
+roi = { anchor = "FullNormalized", x = 0.29944547, y = 0.79057592, width = 0.38632163, height = 0.04921466 }
+
+[[templates]]
+id = "daily_chest_single"
+file = "daily_chest_single.png"
+source_scale = 1.02688172
+threshold = 0.82
+roi = { anchor = "FullNormalized", x = 0.19408503, y = 0.66910995, width = 0.10905730, height = 0.06596859 }
+
+[[templates]]
+id = "daily_chest_ad"
+file = "daily_chest_ad.png"
+source_scale = 1.02688172
+threshold = 0.82
+roi = { anchor = "FullNormalized", x = 0.27541590, y = 0.69633508, width = 0.15711645, height = 0.08167539 }
+red_dot = { x = 72, y = 5, radius = 3 }
+requires_ad_free = true
+click_roi = { anchor = "FullNormalized", x = 0.32902033, y = 0.72460733, width = 0.04805915, height = 0.01884817 }
+color_filter = "reward_green"
+
+[[templates]]
+id = "daily_chest_timer"
+file = "daily_chest_timer.png"
+source_scale = 1.02688172
+threshold = 0.81
+roi = { anchor = "FullNormalized", x = 0.27911275, y = 0.72356021, width = 0.11090573, height = 0.05235602 }
+
+[[templates]]
+id = "daily_chest_open"
+file = "daily_chest_open.png"
+source_scale = 1.02688172
+threshold = 0.84
+roi = { anchor = "FullNormalized", x = 0.36968577, y = 0.54031414, width = 0.25508318, height = 0.08795812 }
+click_roi = { anchor = "FullNormalized", x = 0.22920518, y = 0.29528796, width = 0.05175601, height = 0.01780105 }
+
+[[templates]]
+id = "daily_gem_card"
+file = "daily_gem_card.png"
+source_scale = 1.02688172
+threshold = 0.83
+roi = { anchor = "FullNormalized", x = 0.17560074, y = 0.25968586, width = 0.15711645, height = 0.05654450 }
+
+[[templates]]
+id = "daily_gem_ticket"
+file = "daily_gem_ticket.png"
+source_scale = 1.02688172
+threshold = 0.81
+roi = { anchor = "FullNormalized", x = 0.12939002, y = 0.34554974, width = 0.13863216, height = 0.05445026 }
+
+[[templates]]
+id = "daily_gem_ad"
+file = "daily_gem_ad.png"
+source_scale = 1.02688172
+threshold = 0.82
+roi = { anchor = "FullNormalized", x = 0.14232902, y = 0.37172775, width = 0.21996303, height = 0.05759162 }
+red_dot = { x = 94, y = -2, radius = 3 }
+requires_ad_free = true
+
+[[templates]]
+id = "daily_gem_timer"
+file = "daily_gem_timer.png"
+source_scale = 1.02688172
+threshold = 0.81
+roi = { anchor = "FullNormalized", x = 0.17744917, y = 0.37696335, width = 0.10905730, height = 0.05235602 }
+
+[[templates]]
+id = "daily_gem_receipt"
+file = "daily_gem_receipt.png"
+source_scale = 1.02688172
+threshold = 0.82
+roi = { anchor = "FullNormalized", x = 0.36968577, y = 0.45026178, width = 0.26062847, height = 0.05340314 }
+
+[[templates]]
+id = "daily_gem_confirm"
+file = "daily_gem_confirm.png"
+source_scale = 1.02688172
+threshold = 0.83
+roi = { anchor = "FullNormalized", x = 0.44547135, y = 0.53193717, width = 0.10905730, height = 0.06073298 }
+click_roi = { anchor = "FullNormalized", x = 0.48428835, y = 0.55497382, width = 0.03142329, height = 0.00837696 }
+color_filter = "free_teal"

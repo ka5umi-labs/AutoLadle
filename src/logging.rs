@@ -56,6 +56,19 @@ fn local_time() -> windows::Win32::Foundation::SYSTEMTIME {
     unsafe { windows::Win32::System::SystemInformation::GetLocalTime() }
 }
 
+/// Game automation runs on Windows. Match log dates (UTC for offline replays).
+pub(crate) fn day_key() -> u32 {
+    #[cfg(windows)]
+    {
+        let t = local_time();
+        u32::from(t.wYear) * 10_000 + u32::from(t.wMonth) * 100 + u32::from(t.wDay)
+    }
+    #[cfg(not(windows))]
+    {
+        (epoch_seconds() / 86_400) as u32
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn file_stamp() -> String {
     let t = local_time();

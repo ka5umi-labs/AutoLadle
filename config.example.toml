@@ -24,6 +24,9 @@ long_press_max_ms = 900
 cooldown_ms = 1600
 
 [tasks]
+# 以下两项仅限已拥有免广告特权的账号，分别每日最多 5 次、3 次。
+daily_treasure_chest = false
+daily_free_gems = false
 daily_mission = true
 achievement = true
 mail_or_gift = true

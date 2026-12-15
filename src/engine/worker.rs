@@ -329,6 +329,7 @@ fn hud_interrupt(
     for id in super::state_machine::TRAVEL_PAGES
         .into_iter()
         .chain(super::state_machine::KITTY_PAGES)
+        .chain(super::state_machine::daily::PAGES)
         .chain([
             "cat_gift_select_marker",
             "cat_gift_claim_marker",
@@ -826,6 +827,18 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                 self.window,
                 c.window.require_foreground,
                 || {
+                    if action.kind == ActionKind::Click
+                        && super::state_machine::daily::CLICKS.contains(&action.id)
+                    {
+                        let (top, frame) = self.capturer.capture_game(self.window)?;
+                        if top != self.chrome_top_px
+                            || frame.width != self.window.client_width
+                            || frame.height.checked_add(top) != Some(self.window.client_height)
+                            || !super::state_machine::daily::current(frame, self.cache, c, action)?
+                        {
+                            return Err(AppError::Input("每日免广目标已变化，取消本次点击".into()));
+                        }
+                    }
                     if action.id.starts_with("baby_kitty_") {
                         let (top, frame) = self.capturer.capture_game(self.window)?;
                         if top != self.chrome_top_px
@@ -931,7 +944,8 @@ impl Worker {
     }
     fn reload(&mut self, out: &Output<impl Fn()>) {
         self.cache = None;
-        self.engine = AutomationEngine::default();
+        // Invalidate permissions/visits, not daily counts or cooldowns.
+        self.engine.reset_context();
         self.diag.flight.reset_idle();
         match TemplateCache::load(&self.config.templates) {
             Ok(cache) => {
@@ -1079,6 +1093,7 @@ impl Worker {
         .into_iter()
         .chain(super::state_machine::TRAVEL_PAGES)
         .chain(super::state_machine::KITTY_PAGES)
+        .chain(super::state_machine::daily::PAGES)
         {
             if !cache.is_ready(id) {
                 return Err(AppError::Config(format!("{id} 不可用，不执行自动输入")));

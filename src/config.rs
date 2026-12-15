@@ -108,6 +108,8 @@ impl Default for Upgrade {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tasks {
+    pub daily_treasure_chest: bool,
+    pub daily_free_gems: bool,
     pub daily_mission: bool,
     pub achievement: bool,
     pub mail_or_gift: bool,
@@ -119,6 +121,8 @@ pub struct Tasks {
 impl Default for Tasks {
     fn default() -> Self {
         Self {
+            daily_treasure_chest: false,
+            daily_free_gems: false,
             daily_mission: true,
             achievement: true,
             mail_or_gift: true,
@@ -417,7 +421,9 @@ impl AppConfig {
             }
         }
         if !self.privileges.ad_free_pass
-            && (self.random_events.frog_prince
+            && (self.tasks.daily_treasure_chest
+                || self.tasks.daily_free_gems
+                || self.random_events.frog_prince
                 || self.random_events.jar_fairy
                 || self.random_events.butterfly
                 || self.random_events.event_snail
@@ -425,7 +431,7 @@ impl AppConfig {
                 || self.random_events.double_reward)
         {
             tracing::warn!(
-                "未开启免广告权限；即使已勾选，青蛙、罐子、蝴蝶、蜗牛、离线与双倍奖励也不会执行"
+                "未开启免广告权限；即使已勾选，每日宝箱、每日免费钻石、青蛙、罐子、蝴蝶、蜗牛、离线与双倍奖励也不会执行"
             );
         }
         Ok(())
@@ -433,6 +439,8 @@ impl AppConfig {
     /// Only the worker consumes the effective snapshot; preserve the user's preferences on disk.
     pub fn enforce_privileges(&mut self) {
         if !self.privileges.ad_free_pass {
+            self.tasks.daily_treasure_chest = false;
+            self.tasks.daily_free_gems = false;
             self.random_events.frog_prince = false;
             self.random_events.jar_fairy = false;
             self.random_events.double_reward = false;
@@ -449,6 +457,8 @@ mod tests {
     fn example_roundtrip_and_privileges() -> Result<()> {
         let mut cfg: AppConfig = toml::from_str(include_str!("../config.example.toml"))?;
         assert_eq!(cfg, AppConfig::default());
+        cfg.tasks.daily_treasure_chest = true;
+        cfg.tasks.daily_free_gems = true;
         cfg.random_events.frog_prince = true;
         cfg.random_events.jar_fairy = true;
         cfg.random_events.double_reward = true;
@@ -461,6 +471,8 @@ mod tests {
         let mut read = AppConfig::load(&path)?;
         assert_eq!(read, cfg);
         read.enforce_privileges();
+        assert!(!read.tasks.daily_treasure_chest && !read.tasks.daily_free_gems);
+        assert_eq!(AppConfig::load(&path)?, cfg);
         assert!(
             !read.random_events.frog_prince
                 && !read.random_events.jar_fairy
@@ -481,6 +493,7 @@ mod tests {
     #[test]
     fn travel_max_cats_defaults_for_existing_configs_and_checks_bounds() -> Result<()> {
         let mut cfg: AppConfig = toml::from_str("[tasks]\ntravel_agency = true")?;
+        assert!(!cfg.tasks.daily_treasure_chest && !cfg.tasks.daily_free_gems);
         assert_eq!(cfg.tasks.travel_max_cats, 3);
         for cats in [0, 1, 10, 11] {
             cfg.tasks.travel_max_cats = cats;

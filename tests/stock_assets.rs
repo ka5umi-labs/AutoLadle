@@ -93,8 +93,8 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
     cache.validate_complete()?;
     assert_eq!(
         catalog.templates.len(),
-        81,
-        "stock manifest must ship all 81 IDs"
+        96,
+        "stock manifest must ship all 96 IDs"
     );
     for entry in catalog
         .templates
@@ -107,6 +107,8 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
     assert!(!cache.requires_ad_free("ferret_treasure"));
     assert!(!cache.requires_ad_free("travel_refresh_free_btn"));
     for id in [
+        "daily_chest_ad",
+        "daily_gem_ad",
         "travel_refresh_ad_btn",
         "offline_reward_entry",
         "jar_fairy_entry",

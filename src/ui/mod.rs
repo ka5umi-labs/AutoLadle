@@ -869,6 +869,8 @@ mod tests {
             custom.upgrade.long_press_min_ms = 100;
             custom.upgrade.long_press_max_ms = 900;
             custom.upgrade.cooldown_ms = 2400;
+            custom.tasks.daily_treasure_chest = true;
+            custom.tasks.daily_free_gems = true;
             custom.tasks.daily_mission = false;
             custom.tasks.achievement = true;
             custom.tasks.mail_or_gift = false;
@@ -931,6 +933,18 @@ mod tests {
             binding::push_active_summary(&state, &custom);
             assert!(!state.get_active_baby_kitty_enabled());
             assert_eq!(state.get_active_baby_kitty_trips().as_str(), "6");
+            assert!(!state.get_active_daily_chest_enabled());
+            assert!(!state.get_active_daily_gems_enabled());
+            let mut active_daily = custom.clone();
+            active_daily.features.auto_daily_tasks = true;
+            binding::push_active_summary(&state, &active_daily);
+            assert!(state.get_active_daily_chest_enabled());
+            assert!(state.get_active_daily_gems_enabled());
+            active_daily.privileges.ad_free_pass = false;
+            binding::push_active_summary(&state, &active_daily);
+            assert!(!state.get_active_daily_chest_enabled());
+            assert!(!state.get_active_daily_gems_enabled());
+            binding::push_active_summary(&state, &custom);
             assert!(binding::apply_nudge(
                 &state,
                 &custom,

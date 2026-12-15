@@ -333,17 +333,22 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         .iter()
         .map(|row| row.id.as_str())
         .collect();
-    let annotated: BTreeSet<_> = LABELS.iter().chain(KITTY_LABELS).map(|l| l.id).collect();
+    let annotated: BTreeSet<_> = LABELS
+        .iter()
+        .chain(KITTY_LABELS)
+        .chain(DAILY_LABELS)
+        .map(|l| l.id)
+        .collect();
     assert_eq!(
         annotated.len(),
-        LABELS.len() + KITTY_LABELS.len(),
+        LABELS.len() + KITTY_LABELS.len() + DAILY_LABELS.len(),
         "duplicate annotation ID"
     );
     assert_eq!(
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 81);
+    assert_eq!(annotated.len(), 96);
     Ok(())
 }
 
@@ -4244,7 +4249,7 @@ const KITTY_LABELS: &[Label] = &[
     label("baby_kitty_next", &[4, 9, 13, 14, 18], (475, 324, 506, 372)),
 ];
 
-fn kitty_capture(name: &str) -> Result<FrameBuffer> {
+fn game_capture(name: &str) -> Result<FrameBuffer> {
     let image = image::open(Path::new(ROOT).join("captures").join(name))?.into_rgba8();
     let mut frame = FrameBuffer {
         width: image.width(),
@@ -4266,7 +4271,7 @@ fn baby_kitty_house_real_capture_replay() -> Result<()> {
     }
     let mut frames = KITTY_CAPTURES
         .iter()
-        .map(|name| kitty_capture(name))
+        .map(|name| game_capture(name))
         .collect::<Result<Vec<_>>>()?;
     // The capture burst omits three short-lived states. Copy only the house
     // numeral between actual frames to replay the three houses continuously.
@@ -4333,14 +4338,14 @@ fn baby_kitty_house_real_capture_replay() -> Result<()> {
             "client-1796363522469580800.png",
             "client-1796307020705383400.png",
         ] {
-            let old = scaled(&kitty_capture(name)?, scale)?;
+            let old = scaled(&game_capture(name)?, scale)?;
             cache.prepare(old.width, old.height)?;
             assert!(
                 cache.detect("baby_kitty_entry", &old).is_none(),
                 "{name} @ {scale}"
             );
         }
-        let both = kitty_capture("client13.png")?;
+        let both = game_capture("client13.png")?;
         let f = scaled(&both, scale)?;
         cache.prepare(f.width, f.height)?;
         for (id, area) in [
@@ -4421,6 +4426,187 @@ fn baby_kitty_house_real_capture_replay() -> Result<()> {
                 ] {
                     let (x, y) = original_point(x, y, &resized[i], &frames[i]);
                     assert!(inside(bounds, x, y), "{i} {scale} {a:?} at ({x},{y})");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+const DAILY_CAPTURES: &[&str] = &[
+    "client-1797321691105870900.png",
+    "client-1797321693821774800.png",
+    "client-1797321700445359300.png",
+    "client-1797321701314417300.png",
+    "client-1797321702460646300.png",
+    "client-1797321704822679800.png",
+    "client-1797321708021695000.png",
+    "client-1797321712978200900.png",
+    "client-1797321714389026000.png",
+    "client-1797321716547380000.png",
+    "client-1797321721307310200.png",
+];
+// Frame zero is an already-cropped HUD. Other annotations include the client toolbar.
+const DAILY_LABELS: &[Label] = &[
+    label("daily_menu_hud", &[0], (477, 698, 518, 745)),
+    label("daily_gem_hud", &[0], (280, 65, 308, 97)),
+    label("daily_menu_panel", &[1], (205, 242, 258, 296)),
+    label("daily_chest_entry", &[1], (286, 244, 338, 294)),
+    label(
+        "daily_chest_page",
+        &[2, 3, 4, 5, 6, 7],
+        (110, 819, 440, 852),
+    ),
+    label("daily_chest_single", &[2, 7], (118, 706, 153, 743)),
+    label("daily_chest_ad", &[2], (120, 733, 262, 786)),
+    label("daily_chest_timer", &[7], (163, 759, 220, 783)),
+    label("daily_chest_open", &[4, 5, 6], (210, 555, 345, 648)),
+    label("daily_gem_card", &[8, 9, 10], (105, 317, 171, 347)),
+    label("daily_gem_ticket", &[8], (82, 396, 137, 425)),
+    label("daily_gem_ad", &[8], (82, 423, 192, 455)),
+    label("daily_gem_timer", &[10], (109, 428, 161, 453)),
+    label("daily_gem_receipt", &[9], (211, 496, 327, 522)),
+    label("daily_gem_confirm", &[9], (210, 563, 332, 617)),
+];
+
+#[test]
+fn daily_free_captures() -> Result<()> {
+    let root = Path::new(ROOT);
+    if !DAILY_CAPTURES
+        .iter()
+        .any(|name| root.join("captures").join(name).is_file())
+    {
+        return Ok(());
+    }
+    let frames = DAILY_CAPTURES
+        .iter()
+        .map(|name| game_capture(name))
+        .collect::<Result<Vec<_>>>()?;
+    let home = recorded_frame("20261214-205123-platform", 19)?;
+    let mut cache = stock_cache(root)?;
+    // The other red dots remain visible. Removing only the relevant badge
+    // must veto the entry/ad, even though its ticket and price still match.
+    for (index, id, x, y) in [
+        (0, "daily_chest_entry", 324, 255),
+        (1, "daily_chest_ad", 236, 741),
+        (7, "daily_gem_ad", 186, 424),
+    ] {
+        let mut f = fixture(&frames[index]);
+        paint(
+            &mut f,
+            Rect {
+                x: x - 6,
+                y: y - TOP - 6,
+                width: 13,
+                height: 13,
+            },
+            [180, 180, 180],
+        );
+        assert!(f.refresh_gray());
+        cache.prepare(f.width, f.height)?;
+        assert!(cache.detect(id, &f).is_none(), "{id} without badge");
+    }
+    for scale in SCALES {
+        for (i, f) in home
+            .iter()
+            .map(|f| (0, f))
+            .chain(frames.iter().enumerate().map(|(i, f)| (i + 1, f)))
+        {
+            let frame = scaled(f, scale)?;
+            cache.prepare(frame.width, frame.height)?;
+            for l in DAILY_LABELS {
+                let r = cache.detect(l.id, &frame);
+                assert_eq!(
+                    r.is_some(),
+                    l.present.contains(&(i as u8)),
+                    "{i} @ {scale} {}",
+                    l.id
+                );
+                if let Some(r) = r {
+                    let (x, y) = original_point(r.x + r.width / 2, r.y + r.height / 2, &frame, f);
+                    assert!(
+                        inside(l.area, x, y),
+                        "{i} @ {scale} {} center {x},{y}",
+                        l.id
+                    );
+                }
+            }
+            if matches!(i, 8 | 10) {
+                assert!(cache.detect("store_marker", &frame).is_some());
+            }
+        }
+        if let Some(home) = home.as_ref() {
+            let mut cfg = isolated();
+            cfg.features.auto_daily_tasks = true;
+            cfg.privileges.ad_free_pass = true;
+            cfg.tasks.daily_treasure_chest = true;
+            cfg.tasks.daily_free_gems = true;
+            let start = Instant::now();
+            let mut engine = AutomationEngine::new();
+            for (ms, i, id) in [
+                (0, 0, "daily_menu_hud"),
+                (1000, 1, "daily_chest_entry"),
+                (2000, 2, "daily_chest_ad"),
+                (2500, 3, ""),
+                (3500, 4, ""),
+                (5100, 5, "daily_chest_open"),
+                (6000, 6, "daily_chest_open"),
+                (6500, 7, "daily_chest_page"),
+                (7500, 0, "daily_gem_hud"),
+                (8500, 8, "daily_gem_ad"),
+                (9300, 9, "daily_gem_confirm"),
+                (9800, 10, "store_marker"),
+                (11000, 0, ""),
+            ] {
+                let orig = if i == 0 { home } else { &frames[i - 1] };
+                let f = scaled(orig, scale)?;
+                cache.prepare(f.width, f.height)?;
+                // Keep input and observation on the simulated clock even on
+                // heavily loaded hosts running the entire corpus concurrently.
+                let now = start + Duration::from_millis(ms);
+                let a = if let Some(plan) =
+                    engine.plan(&cfg, &f, &mut RealDetector(&cache), now, true)?
+                {
+                    engine.finish_at(plan, Ok(()), now)?
+                } else {
+                    None
+                };
+                assert_eq!(
+                    a.map_or("", |a| a.id),
+                    id,
+                    "{i} @ {scale} {}",
+                    engine.debug_summary()
+                );
+                if let Some(a) = a {
+                    let r = a.bounds;
+                    for (x, y) in [
+                        (r.x, r.y),
+                        (r.x + r.width - 1, r.y + r.height - 1),
+                        (a.x, a.y),
+                    ] {
+                        let (x, y) = original_point(x, y, &f, orig);
+                        if a.kind == ActionKind::ClickBackdrop {
+                            assert!(y < 125);
+                        }
+                        if i == 2 {
+                            assert!(inside((120, 733, 262, 786), x, y));
+                        }
+                        if i == 8 {
+                            assert!(inside((82, 423, 192, 455), x, y));
+                        }
+                        if i == 9 {
+                            assert!(inside((210, 563, 332, 595), x, y));
+                        }
+                        if (2..=7).contains(&i) {
+                            assert!(!inside((276, 710, 425, 790), x, y));
+                        }
+                        if (8..=10).contains(&i) {
+                            assert!(!inside((206, 420, 470, 460), x, y));
+                            assert!(!inside((71, 594, 470, 636), x, y));
+                            assert!(!inside((70, 764, 202, 803), x, y));
+                            assert!(y < 881);
+                        }
+                    }
                 }
             }
         }

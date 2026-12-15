@@ -68,7 +68,7 @@ export component FeaturesPage inherits VerticalLayout {
                 padding-bottom: 8px;
 
                 Text {
-                    text: "已锁定 · 青蛙王子、蝴蝶、活动蜗牛、罐子精灵、离线与双倍奖励及标记为免广的入口不会执行。";
+                    text: "已锁定 · 每日宝箱、每日免费钻石、青蛙王子、蝴蝶、活动蜗牛、罐子精灵、离线与双倍奖励及标记为免广的入口不会执行。";
                     font-size: 11.5px;
                     color: Theme.warn;
                     wrap: word-wrap;
@@ -123,7 +123,7 @@ export component FeaturesPage inherits VerticalLayout {
                 horizontal-stretch: 1;
                 preferred-width: 0px;
                 label: "日常与常驻玩法";
-                description: "每日任务、成就、邮件、蓝天旅行社与小奶猫的家";
+                description: "每日任务、成就、邮件、蓝天旅行社、小奶猫的家及免广宝箱/钻石";
                 checked <=> AppState.draft-auto-daily-tasks;
                 toggled(_) => { AppState.draft-edited(); }
             }
@@ -340,6 +340,75 @@ export component FeaturesPage inherits VerticalLayout {
                     edited(_) => { AppState.draft-edited(); }
                     decrement => { AppState.nudge-number("baby_kitty_trips", -1); }
                     increment => { AppState.nudge-number("baby_kitty_trips", 1); }
+                }
+            }
+        }
+
+        // Ad-free exclusive daily claims recessed container
+        Rectangle {
+            property <bool> ad-daily-enabled: AppState.draft-auto-daily-tasks && AppState.draft-ad-free-pass;
+            border-radius: Theme.radius-control;
+            background: AppState.draft-ad-free-pass ? Theme.bg-surface : Theme.warn-soft;
+            border-width: 1px;
+            border-color: AppState.draft-ad-free-pass ? Theme.border-subtle : Theme.warn-border;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: 8px;
+                    padding-bottom: 2px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            StatusDot {
+                                tone: AppState.draft-ad-free-pass ? "accent" : "warn";
+                                size: 5px;
+                            }
+                        }
+
+                        Text {
+                            text: "免广告特权专属日常";
+                            font-size: 12px;
+                            font-weight: 700;
+                            color: AppState.draft-ad-free-pass ? Theme.accent : Theme.warn;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if !AppState.draft-ad-free-pass: StatusPill {
+                        text: "未声明免广，条目已锁定";
+                        tone: "warn";
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        label: "每日宝箱（免费广告）";
+                        description: "从右下角菜单进入宝箱领取免费广告奖励，每日最多 5 次、间隔 1 分钟，领完即退回挂机。";
+                        checked <=> AppState.draft-task-daily-treasure-chest;
+                        enabled: ad-daily-enabled;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
+
+                    ToggleRow {
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        label: "每日免费钻石（免费广告）";
+                        description: "点击顶部钻石进入商店领取免费 30 钻（每日最多 3 次、间隔 1 分钟），到账邮件由邮件功能顺手领取。";
+                        checked <=> AppState.draft-task-daily-free-gems;
+                        enabled: ad-daily-enabled;
+                        toggled(_) => { AppState.draft-edited(); }
+                    }
                 }
             }
         }

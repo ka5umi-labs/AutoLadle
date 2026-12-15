@@ -24,6 +24,21 @@ use std::{
 // IDs used to distinguish the standard screens and rewards. Custom markers and optional X
 // buttons are permitted; every PNG declared by *any* entry is validated.
 const REQUIRED: &[&str] = &[
+    "daily_menu_hud",
+    "daily_gem_hud",
+    "daily_menu_panel",
+    "daily_chest_entry",
+    "daily_chest_page",
+    "daily_chest_single",
+    "daily_chest_ad",
+    "daily_chest_timer",
+    "daily_chest_open",
+    "daily_gem_card",
+    "daily_gem_ticket",
+    "daily_gem_ad",
+    "daily_gem_timer",
+    "daily_gem_receipt",
+    "daily_gem_confirm",
     "baby_kitty_album",
     "baby_kitty_away",
     "baby_kitty_depart",
@@ -267,7 +282,12 @@ fn native_scale() -> f64 {
 fn mandatory_ad(id: &str) -> bool {
     matches!(
         id,
-        "frog_prince"
+        "daily_menu_hud"
+            | "daily_gem_hud"
+            | "daily_chest_entry"
+            | "daily_chest_ad"
+            | "daily_gem_ad"
+            | "frog_prince"
             | "jar_fairy"
             | "double_reward"
             | "event_snail"

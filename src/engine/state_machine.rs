@@ -7,6 +7,7 @@ use std::{
 };
 
 mod baby_kitty;
+pub(super) mod daily;
 pub(super) use baby_kitty::KITTY_PAGES;
 #[cfg(windows)]
 pub(super) use baby_kitty::kitty_target_current;
@@ -505,6 +506,9 @@ impl PlannedAction {
         };
         let previous_panel = engine.panel;
         engine.kitty = self.kitty;
+        engine
+            .daily
+            .committed(self.action.id, finished_at.max(self.observed_at));
         if self.action.id == "baby_kitty_title" && self.action.kind == ActionKind::ClickBackdrop {
             engine.sidebar_reopen_at.insert(
                 KITTY_ENTRY,
@@ -600,6 +604,7 @@ enum SnailEntryObservation {
 pub struct AutomationEngine {
     diagnostic_notices: Vec<String>,
     travel_session: TravelSession,
+    daily: daily::Daily,
     kitty: Option<KittyVisit>,
     next_wake_at: Option<Instant>,
     outstanding: Option<u64>,
@@ -637,6 +642,7 @@ impl AutomationEngine {
 
     /// Call on pause, window replacement or configuration reload. Keep HUD cooldowns.
     pub fn reset_context(&mut self) {
+        self.daily.abort();
         self.kitty = None;
         self.travel_session = TravelSession::default();
         self.next_wake_at = None;
@@ -719,7 +725,8 @@ impl AutomationEngine {
             sidebar_failure: None,
             cooldown_on_success: None,
         };
-        // decide writes small candidate episode fields; cool-downs are never mutated here.
+        // Action deltas are staged; observations (e.g. a visible reward timer)
+        // remain valid even when the following dismissal is rejected.
         let previous_kitty = self.kitty;
         let previous_panel = self.panel;
         let previous_pending = self.pending;
@@ -950,8 +957,10 @@ impl AutomationEngine {
         // a claim. Repeated dismissals still have their normal close cooldown.
         // A newly revoked reward permission also bypasses the previous claim's delay.
         let immediate_close = p.closes == 0
-            && (matches!(panel, "mail_marker" | "recipe_marker" | "coin_box_title")
-                || REWARDS.iter().any(|&(marker, _)| marker == panel));
+            && (matches!(
+                panel,
+                "mail_marker" | "recipe_marker" | "coin_box_title" | "daily_chest_page"
+            ) || REWARDS.iter().any(|&(marker, _)| marker == panel));
         if !immediate_close && !p.settled(v, p.close_interval()) {
             return None;
         }
@@ -961,14 +970,20 @@ impl AutomationEngine {
             }
             Self::action(v, id, hit.rect, ActionKind::Click)?
         } else {
-            let photo = matches!(panel, "camera_preview" | "share_success")
-                || panel.starts_with("baby_kitty_");
+            let top_only = matches!(
+                panel,
+                "camera_preview"
+                    | "share_success"
+                    | "store_marker"
+                    | "daily_chest_page"
+                    | "daily_menu_panel"
+            ) || panel.starts_with("baby_kitty_");
             let regions = [(3, 4, 4, 2), (92, 4, 4, 2), (3, 91, 6, 4), (90, 91, 6, 4)];
             // Inside the travel panel but clear of its story button, artwork and reward card.
             let sky = (panel == "travel_reward_popup").then_some((39, 25, 8, 4));
             let mut candidates =
                 sky.into_iter()
-                    .chain(regions.into_iter().take(if photo { 2 } else { 4 }));
+                    .chain(regions.into_iter().take(if top_only { 2 } else { 4 }));
             let Some(a) = candidates.find_map(|(x, y, w, h)| {
                 if x == 92 && !v.chrome_known {
                     return None;
@@ -1298,6 +1313,9 @@ impl AutomationEngine {
                 }
             }
         }
+        if let Some(action) = self.daily_panel(v)? {
+            return Ok(action);
+        }
         for marker in [
             "store_marker",
             "settings_marker",
@@ -1463,6 +1481,9 @@ impl AutomationEngine {
                 }
             }
         }
+        if self.daily_transition(v) {
+            return Ok(None);
+        }
         self.panel = None;
         if let Some(p) = self.pending {
             // Only higher-ranked reward entries can replace an active follow-up. All
@@ -1521,6 +1542,14 @@ impl AutomationEngine {
             // Continue with unrelated HUD entries on this same frame.
         }
         for id in HUD {
+            // After rewards and mail, before continuously available upgrades.
+            if id == "recipe_book"
+                && owner.is_none()
+                && claim.is_none()
+                && let Some(action) = self.daily_hud(v)?
+            {
+                return Ok(Some(action));
+            }
             // The emerged cat and the unopened jar share screen space on client12.
             // Cooling down or waiting for its button must never re-summon the cat.
             if id == JAR_ENTRY && (owner.is_some() || claim.is_some()) {

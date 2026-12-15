@@ -412,6 +412,22 @@ component InspectorRail inherits VerticalLayout {
             HairlineDivider { }
 
             KeyValueRow {
+                label: "免广日常领取";
+                value: (AppState.active-daily-chest-enabled && AppState.active-daily-gems-enabled)
+                    ? "宝箱 5 次 · 钻石 3 次"
+                    : AppState.active-daily-chest-enabled
+                        ? "每日宝箱（5 次）"
+                        : AppState.active-daily-gems-enabled
+                            ? "每日钻石（3 次）"
+                            : "已关闭";
+                tone: (AppState.active-daily-chest-enabled || AppState.active-daily-gems-enabled)
+                    ? "accent"
+                    : "muted";
+            }
+
+            HairlineDivider { }
+
+            KeyValueRow {
                 label: "快捷键组";
                 value: AppState.active-hotkey-toggle + " · " + AppState.active-hotkey-exit
                     + " · " + AppState.active-hotkey-capture + " · " + AppState.active-hotkey-mark;

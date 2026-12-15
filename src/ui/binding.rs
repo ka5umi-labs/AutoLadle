@@ -96,6 +96,16 @@ pub(super) fn push_active_summary(state: &AppState<'_>, active: &AppConfig) {
     state.set_active_baby_kitty_enabled(
         active.features.auto_daily_tasks && active.tasks.baby_kitty_home,
     );
+    state.set_active_daily_chest_enabled(
+        active.features.auto_daily_tasks
+            && active.privileges.ad_free_pass
+            && active.tasks.daily_treasure_chest,
+    );
+    state.set_active_daily_gems_enabled(
+        active.features.auto_daily_tasks
+            && active.privileges.ad_free_pass
+            && active.tasks.daily_free_gems,
+    );
     state.set_active_blackbox_enabled(active.diagnostics.flight_recorder_enabled);
     state.set_active_hotkey_mark(active.hotkeys.mark_incident.as_str().into());
     state.set_active_hotkey_toggle(SharedString::from(active.hotkeys.toggle_pause.as_str()));
@@ -121,6 +131,8 @@ pub(super) fn push_draft_to_ui(state: &AppState<'_>, cfg: &AppConfig) {
     state.set_draft_upgrade_cooldown_ms(SharedString::from(up.cooldown_ms.to_string()));
 
     let t = &cfg.tasks;
+    state.set_draft_task_daily_treasure_chest(t.daily_treasure_chest);
+    state.set_draft_task_daily_free_gems(t.daily_free_gems);
     state.set_draft_task_daily_mission(t.daily_mission);
     state.set_draft_task_achievement(t.achievement);
     state.set_draft_task_mail_or_gift(t.mail_or_gift);
@@ -229,6 +241,8 @@ pub(super) fn read_draft_from_ui(
     cfg.upgrade.cooldown_ms =
         parse_u64_field("升级冷却", state.get_draft_upgrade_cooldown_ms().as_str())?;
 
+    cfg.tasks.daily_treasure_chest = state.get_draft_task_daily_treasure_chest();
+    cfg.tasks.daily_free_gems = state.get_draft_task_daily_free_gems();
     cfg.tasks.daily_mission = state.get_draft_task_daily_mission();
     cfg.tasks.achievement = state.get_draft_task_achievement();
     cfg.tasks.mail_or_gift = state.get_draft_task_mail_or_gift();
