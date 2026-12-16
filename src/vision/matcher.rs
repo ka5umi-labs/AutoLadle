@@ -67,6 +67,7 @@ impl DotProbe {
 pub(super) enum ColorFilter {
     RewardGreen,
     FreeTeal,
+    LitCream,
 }
 impl ColorFilter {
     fn passes(self, frame: &FrameBuffer, rect: Rect) -> bool {
@@ -93,6 +94,9 @@ impl ColorFilter {
                     && r.abs_diff(b) <= 42;
                 covered += u64::from(match self {
                     Self::RewardGreen => leaf,
+                    // The sidebar portrait stays cream at night, unlike the scene
+                    // sprite. Correlation alone also matches behind dark overlays.
+                    Self::LitCream => r >= 192 && g >= 162 && b >= 122 && r.saturating_sub(b) > 8,
                     Self::FreeTeal => {
                         paid += u64::from(leaf);
                         // Free feed is mint (144,228,209), not leaf green (144,228,149).

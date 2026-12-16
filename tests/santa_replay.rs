@@ -1,0 +1,227 @@
+//! Optional pixel replay. No live window, template directory or mouse input.
+use autoladle::{
+    config::AppConfig,
+    engine::state_machine::{ActionKind, AutomationEngine, Detection, VisionDetector},
+    error::Result,
+    vision::FrameBuffer,
+};
+use std::{
+    io::{self, Read},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+struct NoTemplates;
+impl VisionDetector for NoTemplates {
+    fn detect(&mut self, _: &FrameBuffer, _: &'static str) -> Result<Option<Detection>> {
+        Ok(None)
+    }
+}
+
+#[test]
+#[ignore = "requires ffmpeg and the three original captures/圣诞老人 videos"]
+fn santa_recordings() -> Result<()> {
+    // Ground truth from the final candy reveal, not the opening position.
+    for (name, expected_x, first_glow) in [
+        ("73b815c61bbd3f9c8560ce2f43e7ac50", 216, 329),
+        ("95f304e439ea79f8100f811f1d5a7140", 372, 290),
+        ("d67df4eb0982b216e10ead9425ec1e8b", 372, 280),
+    ] {
+        for (width, height) in [(592, 1280), (522, 930), (400, 710)] {
+            let mut video = Command::new("ffmpeg")
+                .args([
+                    "-v",
+                    "error",
+                    "-i",
+                    &format!("captures/圣诞老人/{name}.mp4"),
+                    "-vf",
+                    &format!("scale={width}:-2,crop={width}:{height}"),
+                    "-frames:v",
+                    "390",
+                    "-pix_fmt",
+                    "rgba",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                ])
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let stdout = video
+                .stdout
+                .as_mut()
+                .ok_or_else(|| io::Error::other("ffmpeg stdout"))?;
+            let mut frame = FrameBuffer {
+                width,
+                height,
+                rgba: vec![0; (width * height * 4) as usize],
+                gray: vec![],
+            };
+            let config = AppConfig::default();
+            let mut engines = [
+                AutomationEngine::new(),
+                AutomationEngine::new(),
+                AutomationEngine::new(),
+            ];
+            let mut counts = [0; 3];
+            let origin = Instant::now();
+            for i in 0..390 {
+                stdout.read_exact(&mut frame.rgba)?;
+                assert!(frame.refresh_gray());
+                let now = origin + Duration::from_micros(i * 33367);
+                // All frames (~30 fps), and both phases of every second frame (~15 fps).
+                for (index, engine) in engines.iter_mut().enumerate() {
+                    if index != 0 && i as usize % 2 != index - 1 {
+                        continue;
+                    }
+                    if let Some(plan) =
+                        engine.plan(&config, &frame, &mut NoTemplates, now, false)?
+                    {
+                        let a = plan.action();
+                        assert_eq!((a.id, a.kind), ("santa_hat", ActionKind::Click));
+                        assert!(
+                            (first_glow..first_glow + 7).contains(&i),
+                            "{name} frame={i}"
+                        );
+                        assert!(a.x.abs_diff(expected_x * width / 592) < 18);
+                        assert!(a.y.abs_diff(height / 2 + 108 * width / 592) < 18);
+                        counts[index] += 1;
+                        assert!(engine.finish_at(plan, Ok(()), now)?.is_some());
+                    }
+                }
+            }
+            assert!(video.wait()?.success());
+            eprintln!("{name} {width}x{height}: {counts:?}");
+            assert_eq!(counts, [1, 1, 1]);
+        }
+    }
+    Ok(())
+}
+
+// Exercise the shipping templates and the ordinary priority queue together.
+struct Stock(autoladle::vision::template::TemplateCache);
+impl VisionDetector for Stock {
+    fn detect(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
+        Ok(self
+            .0
+            .detect(id, frame)
+            .and_then(|r| self.0.action_rect(id, r))
+            .map(|rect| Detection {
+                rect,
+                requires_ad_free: self.0.requires_ad_free(id),
+            }))
+    }
+}
+
+fn sample(name: &str, time: &str, width: u32, height: u32) -> Result<FrameBuffer> {
+    let result = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-ss",
+            time,
+            "-i",
+            &format!("captures/圣诞老人/{name}.mp4"),
+            "-vf",
+            &format!("scale={width}:-2,crop={width}:{height}"),
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output()?;
+    assert!(result.status.success());
+    let mut frame = FrameBuffer {
+        width,
+        height,
+        rgba: result.stdout,
+        gray: vec![],
+    };
+    assert!(frame.refresh_gray());
+    Ok(frame)
+}
+
+#[test]
+#[ignore = "requires ffmpeg and the three original captures/圣诞老人 videos"]
+fn santa_entry_and_settlement() -> Result<()> {
+    let day = "73b815c61bbd3f9c8560ce2f43e7ac50";
+    let night = "95f304e439ea79f8100f811f1d5a7140";
+    let mut cfg = AppConfig::default();
+    let empty = tempfile::tempdir()?;
+    cfg.templates.override_dir = empty.path().into();
+    let mut detector = Stock(autoladle::vision::template::TemplateCache::load(
+        &cfg.templates,
+    )?);
+    let origin = Instant::now();
+    for (w, h) in [(592, 1280), (522, 930), (400, 710)] {
+        detector.0.prepare(w, h)?;
+        for (name, time, y) in [(day, "0.30", 646), (night, "16.65", 767)] {
+            let mut frame = sample(name, time, w, h)?;
+            let mut engine = AutomationEngine::new();
+            for (ms, id) in [(0, "santa_entry"), (950, "santa_entity")] {
+                let now = origin + Duration::from_millis(ms);
+                let plan = engine
+                    .plan(&cfg, &frame, &mut detector, now, false)?
+                    .ok_or_else(|| io::Error::other(format!("{name} {w}: missing {id}")))?;
+                let a = plan.action();
+                assert_eq!(a.id, id);
+                if ms == 0 {
+                    assert!(a.x.abs_diff(44 * w / 592) < 13);
+                } else {
+                    assert!(
+                        a.x.abs_diff(w / 2) < 17 && a.y.abs_diff(h / 2 + (y - 640) * w / 592) < 15
+                    );
+                }
+                assert!(engine.finish_at(plan, Ok(()), now)?.is_some());
+            }
+            for p in &mut frame.rgba {
+                *p /= 2;
+            }
+            assert!(frame.refresh_gray());
+            assert!(detector.detect(&frame, "santa_entry")?.is_none());
+        }
+        for (name, time) in [
+            (day, "16.6"),
+            (night, "12.96"),
+            ("d67df4eb0982b216e10ead9425ec1e8b", "13.6"),
+        ] {
+            let frame = sample(name, time, w, h)?;
+            for pass in [true, false] {
+                cfg.privileges.ad_free_pass = pass;
+                let mut engine = AutomationEngine::new();
+                let plan = engine
+                    .plan(&cfg, &frame, &mut detector, origin, false)?
+                    .ok_or_else(|| {
+                        io::Error::other(format!("{name} {w}: missing reward pass={pass}"))
+                    })?;
+                let a = plan.action();
+                if pass {
+                    assert_eq!((a.id, a.kind), ("santa_reward_x2", ActionKind::Click));
+                    assert!(a.x.abs_diff(w / 2) < 40 && a.y.abs_diff(h / 2 + 68 * w / 592) < 16);
+                } else {
+                    assert_eq!(
+                        (a.id, a.kind),
+                        ("santa_reward_marker", ActionKind::ClickBackdrop)
+                    );
+                    assert!(a.x < w / 10 || a.x > w * 9 / 10);
+                }
+                assert!(engine.finish_at(plan, Ok(()), origin)?.is_some());
+                assert!(
+                    engine
+                        .plan(
+                            &cfg,
+                            &frame,
+                            &mut detector,
+                            origin + Duration::from_secs(3),
+                            false
+                        )?
+                        .is_none()
+                );
+            }
+        }
+        eprintln!("{w}x{h}: day/night entry and both reward paths passed");
+    }
+    Ok(())
+}

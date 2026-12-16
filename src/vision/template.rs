@@ -85,6 +85,10 @@ const REQUIRED: &[&str] = &[
     "mail_claim_all",
     "frog_entity",
     "snail_entity",
+    "santa_entry",
+    "santa_entity",
+    "santa_reward_marker",
+    "santa_reward_x2",
     "butterfly_entity",
     "frog_prince",
     "butterfly",
@@ -298,6 +302,7 @@ fn mandatory_ad(id: &str) -> bool {
             | "offline_reward"
             | "cat_gift_claim_all"
             | "cat_feed_x2"
+            | "santa_reward_x2"
             | "claim_reward"
     )
 }

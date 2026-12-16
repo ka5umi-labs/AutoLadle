@@ -143,6 +143,7 @@ pub struct RandomEvents {
     pub cat_feed: bool,
     pub cat_gift: bool,
     pub cat_play: bool,
+    pub santa_hat: bool,
     pub hot_air_balloon: bool,
     pub camera_mission: bool,
     pub frog_prince: bool,
@@ -159,6 +160,7 @@ impl Default for RandomEvents {
             cat_feed: true,
             cat_gift: true,
             cat_play: true,
+            santa_hat: true,
             hot_air_balloon: true,
             camera_mission: true,
             frog_prince: false,
@@ -481,6 +483,7 @@ mod tests {
                 && !read.random_events.offline_reward
                 && read.random_events.cat_gift
                 && read.random_events.cat_play
+                && read.random_events.santa_hat
                 && read.random_events.cat_feed
                 && read.random_events.recipe_bubble
                 && !read.random_events.double_reward

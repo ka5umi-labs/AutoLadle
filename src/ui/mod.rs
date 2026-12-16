@@ -885,6 +885,7 @@ mod tests {
             custom.random_events.cat_feed = false;
             custom.random_events.cat_gift = false;
             custom.random_events.cat_play = false;
+            custom.random_events.santa_hat = false;
             custom.random_events.hot_air_balloon = false;
             custom.random_events.camera_mission = false;
             custom.random_events.frog_prince = true;

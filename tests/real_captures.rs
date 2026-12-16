@@ -348,7 +348,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 96);
+    assert_eq!(annotated.len(), 100);
     Ok(())
 }
 
@@ -371,6 +371,11 @@ const fn label(id: &'static str, present: &'static [u8], area: BoxPx) -> Label {
     Label { id, present, area }
 }
 const LABELS: &[Label] = &[
+    // Positive frames are in santa_replay.rs; this still checks every negative here.
+    label("santa_entry", &[], (0, 0, 0, 0)),
+    label("santa_entity", &[], (0, 0, 0, 0)),
+    label("santa_reward_marker", &[], (0, 0, 0, 0)),
+    label("santa_reward_x2", &[], (0, 0, 0, 0)),
     label(
         "travel_entry",
         &[

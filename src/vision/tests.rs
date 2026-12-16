@@ -280,6 +280,10 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
         "mail_claim_all",
         "frog_entity",
         "snail_entity",
+        "santa_entry",
+        "santa_entity",
+        "santa_reward_marker",
+        "santa_reward_x2",
         "butterfly_entity",
         "frog_prince",
         "butterfly",
@@ -1216,7 +1220,11 @@ fn gradient_recovers_flashing_text_only_on_the_authorized_button_color() -> Test
     });
     let plain = Pattern::new(art.clone(), None, 128, roi, 0.).ok_or("luma")?;
     let weighted = Pattern::new(art.clone(), None, 128, roi, 0.4).ok_or("gradient")?;
-    for filter in [ColorFilter::RewardGreen, ColorFilter::FreeTeal] {
+    for filter in [
+        ColorFilter::RewardGreen,
+        ColorFilter::FreeTeal,
+        ColorFilter::LitCream,
+    ] {
         let gates = || Gates {
             threshold: 0.89,
             min_sat: 0.,
@@ -1235,6 +1243,7 @@ fn gradient_recovers_flashing_text_only_on_the_authorized_button_color() -> Test
                     match filter {
                         ColorFilter::RewardGreen => [v - 40, v + 19, v - 40],
                         ColorFilter::FreeTeal => [v - 45, v + 19, v + 1],
+                        ColorFilter::LitCream => [v + 40, v + 20, v],
                     }
                 };
                 f.rgba[i..i + 3].copy_from_slice(&rgb);

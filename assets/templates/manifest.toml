@@ -861,3 +861,44 @@ threshold = 0.83
 roi = { anchor = "FullNormalized", x = 0.44547135, y = 0.53193717, width = 0.10905730, height = 0.06073298 }
 click_roi = { anchor = "FullNormalized", x = 0.48428835, y = 0.55497382, width = 0.03142329, height = 0.00837696 }
 color_filter = "free_teal"
+
+# 圣诞老人：592×1280 录屏。左边栏头像随事件数量上下移动；实体只在跟进时查找。
+[[templates]]
+id = "santa_entry"
+file = "santa_entry.png"
+color_filter = "lit_cream"
+source_scale = 1.134099617
+threshold = 0.83
+min_saturation = 0.11
+click_bottom_box = { width = 16, height = 14 }
+click_offset_y = -7
+roi = { anchor = "FullNormalized", x = 0.015, y = 0.27, width = 0.13, height = 0.51 }
+
+[[templates]]
+id = "santa_entity"
+file = "santa_entity.png"
+variants = ["santa_entity_night.png"]
+source_scale = 1.134099617
+threshold = 0.83
+click_bottom_box = { width = 22, height = 16 }
+click_offset_y = -10
+roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.66 }
+
+# 仅「恭喜你，找到了礼物！」结算页；绿色按钮裁片包括获取奖励 x2 和视频标志。
+[[templates]]
+id = "santa_reward_marker"
+file = "santa_reward_marker.png"
+source_scale = 1.134099617
+threshold = 0.81
+roi = { anchor = "Center", x = 0.0, y = -0.072, width = 0.38, height = 0.067 }
+
+[[templates]]
+id = "santa_reward_x2"
+file = "santa_reward_x2.png"
+source_scale = 1.134099617
+threshold = 0.82
+color_filter = "reward_green"
+requires_ad_free = true
+click_bottom_box = { width = 60, height = 22 }
+click_offset_y = -13
+roi = { anchor = "Center", x = 0.0, y = 0.064, width = 0.26, height = 0.08 }

@@ -2,7 +2,7 @@
 use super::{
     anti_detect::{ScanSchedule, sample_point},
     state_machine::{
-        Action, ActionExecutor, ActionKind, AutomationEngine, Detection, VisionDetector,
+        Action, ActionExecutor, ActionKind, AutomationEngine, Detection, VisionDetector, santa,
     },
 };
 use crate::{
@@ -23,6 +23,7 @@ use crate::{
         FrameBuffer,
         cat_play::DragProgress,
         ocr::CachedText,
+        santa::Board,
         template::TemplateCache,
         upgrade::{FacilityProgress, RecipeAppearance, facility_card_or_flash, recipe_appearance},
     },
@@ -331,6 +332,7 @@ fn hud_interrupt(
         .chain(super::state_machine::KITTY_PAGES)
         .chain(super::state_machine::daily::PAGES)
         .chain([
+            santa::REWARD,
             "cat_gift_select_marker",
             "cat_gift_claim_marker",
             "cat_gift_done_marker",
@@ -347,6 +349,9 @@ fn hud_interrupt(
     }
     if visible("cat_feed_marker")? {
         return Ok(Some("进入猫咪喂食页"));
+    }
+    if cfg.features.auto_random_events && cfg.random_events.santa_hat && visible(santa::ENTRY)? {
+        return Ok(Some("圣诞老人入口抢占"));
     }
     if cfg.features.auto_random_events && visible("ferret_treasure")? {
         return Ok(Some("底部雪貂宝箱抢占"));
@@ -389,6 +394,9 @@ impl UpgradeProbe {
         bounds: crate::vision::roi::Rect,
         visible: impl FnMut(&'static str) -> Result<bool>,
     ) -> Result<Option<&'static str>> {
+        if Board::find(frame).is_some() {
+            return Ok(Some("进入圣诞帽面板"));
+        }
         let recipe = self.id == "recipe_upgrade_btn";
         self.observe(cfg, (frame.width, frame.height, top), visible, || {
             if recipe {
@@ -598,6 +606,10 @@ impl<F: Fn()> Input<'_, F> {
                     reason = "游戏画布尺寸或微信白栏发生变化";
                     return Ok(false);
                 }
+                if Board::find(frame).is_some() {
+                    reason = "进入圣诞帽面板";
+                    return Ok(false);
+                }
                 if let Some(stop) = sale_stop_reason(cfg, |id| {
                     checked_match(
                         self.cache,
@@ -694,6 +706,7 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                 if top != self.chrome_top_px
                     || frame.width != self.window.client_width
                     || frame.height.checked_add(top) != Some(self.window.client_height)
+                    || Board::find(frame).is_some()
                     || hud_interrupt(c, &mut |id| {
                         checked_match(
                             self.cache,
@@ -837,6 +850,16 @@ impl<F: Fn()> ActionExecutor for Input<'_, F> {
                             || !super::state_machine::daily::current(frame, self.cache, c, action)?
                         {
                             return Err(AppError::Input("每日免广目标已变化，取消本次点击".into()));
+                        }
+                    }
+                    if action.id.starts_with("santa_") {
+                        let (top, frame) = self.capturer.capture_game(self.window)?;
+                        if top != self.chrome_top_px
+                            || frame.width != self.window.client_width
+                            || frame.height.checked_add(top) != Some(self.window.client_height)
+                            || !santa::target_current(frame, self.cache, c, action)
+                        {
+                            return Err(AppError::Input("圣诞活动目标已变化，取消本次点击".into()));
                         }
                     }
                     if action.id.starts_with("baby_kitty_") {
@@ -1071,6 +1094,8 @@ impl Worker {
         // No negative inference from a missing mandatory reward detector.
         for id in [
             "claim_reward",
+            santa::REWARD,
+            santa::DOUBLE,
             "frog_reward_marker",
             "snail_reward_marker",
             "butterfly_reward_marker",
@@ -1117,7 +1142,8 @@ impl Worker {
         );
         self.ocr.finish_frame();
         let planned = planned?;
-        let stall = planned.is_none()
+        let stall = self.engine.santa_delay().is_none()
+            && planned.is_none()
             && self
                 .diag
                 .flight
@@ -1320,6 +1346,10 @@ impl Worker {
                             Ok(true) => {
                                 failures = 0;
                                 Duration::ZERO
+                            }
+                            Ok(false) if let Some(delay) = self.engine.santa_delay() => {
+                                failures = 0;
+                                delay
                             }
                             Ok(false) => {
                                 failures = 0;

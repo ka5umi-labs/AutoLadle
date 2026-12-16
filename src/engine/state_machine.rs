@@ -8,6 +8,7 @@ use std::{
 
 mod baby_kitty;
 pub(super) mod daily;
+pub(super) mod santa;
 pub(super) use baby_kitty::KITTY_PAGES;
 #[cfg(windows)]
 pub(super) use baby_kitty::kitty_target_current;
@@ -114,9 +115,10 @@ pub(super) const TRAVEL_PAGES: [&str; 3] = [
     "travel_select_marker",
     "travel_list_marker",
 ];
-const HUD: [&str; 19] = [
+const HUD: [&str; 20] = [
     OFFLINE_ENTRY,
     JAR_ENTRY,
+    santa::ENTRY,
     "ferret_treasure",
     "hot_air_balloon",
     "camera_mission",
@@ -170,6 +172,7 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
         "offline_reward" | OFFLINE_ENTRY => f.auto_random_events && e.offline_reward,
         "cat_gift_entry" => f.auto_random_events && e.cat_gift,
         "cat_play_entry" => f.auto_random_events && e.cat_play,
+        santa::ENTRY => f.auto_random_events && e.santa_hat,
         "camera_mission" => f.auto_random_events && e.camera_mission,
         "recipe_bubble" => f.auto_random_events && e.recipe_bubble,
         KITTY_ENTRY => f.auto_daily_tasks && c.tasks.baby_kitty_home,
@@ -198,6 +201,7 @@ fn needs_follow(id: &str) -> bool {
         || matches!(
             id,
             TRAVEL_ENTRY
+                | santa::ENTRY
                 | KITTY_ENTRY
                 | "cat_gift_entry"
                 | "cat_play_entry"
@@ -212,6 +216,7 @@ fn scene_entity(entry: &str) -> Option<&'static str> {
     match entry {
         "frog_prince" => Some("frog_entity"),
         "event_snail" => Some("snail_entity"),
+        santa::ENTRY => Some(santa::ENTITY),
         "butterfly" => Some("butterfly_entity"),
         _ => None,
     }
@@ -605,6 +610,7 @@ pub struct AutomationEngine {
     diagnostic_notices: Vec<String>,
     travel_session: TravelSession,
     daily: daily::Daily,
+    santa: santa::Round,
     kitty: Option<KittyVisit>,
     next_wake_at: Option<Instant>,
     outstanding: Option<u64>,
@@ -635,6 +641,11 @@ impl AutomationEngine {
         Self::default()
     }
 
+    #[cfg(windows)]
+    pub(super) fn santa_delay(&self) -> Option<Duration> {
+        self.santa.delay()
+    }
+
     /// Earliest actionable deadline observed on the current frame.
     pub fn next_wake_at(&self) -> Option<Instant> {
         self.next_wake_at
@@ -643,6 +654,7 @@ impl AutomationEngine {
     /// Call on pause, window replacement or configuration reload. Keep HUD cooldowns.
     pub fn reset_context(&mut self) {
         self.daily.abort();
+        self.santa = santa::Round::default();
         self.kitty = None;
         self.travel_session = TravelSession::default();
         self.next_wake_at = None;
@@ -1033,6 +1045,13 @@ impl AutomationEngine {
         &mut self,
         v: &mut View<'_, D>,
     ) -> Result<Option<Action>> {
+        if let Some(board) = crate::vision::santa::Board::find(v.frame) {
+            return Ok(self.santa_panel(v, &board));
+        }
+        self.santa = santa::Round::default();
+        if v.visible(santa::REWARD)? {
+            return self.santa_reward(v);
+        }
         if let Some(p) = self.pending {
             let deadline = p.deadline();
             if !enabled(v.c, p.entry) || (ad_entry(p.entry) && !v.c.privileges.ad_free_pass) {
@@ -1410,6 +1429,7 @@ impl AutomationEngine {
             ("travel_depart_btn", "travel_list_marker"),
             ("travel_quick_select", "travel_select_marker"),
             ("travel_confirm_btn", "travel_select_marker"),
+            (santa::DOUBLE, santa::REWARD),
             ("cat_gift_claim_all", "cat_gift_claim_marker"),
             ("recipe_upgrade_btn", "recipe_marker"),
             ("task_claim", "task_marker / achievement_marker"),
@@ -1507,7 +1527,13 @@ impl AutomationEngine {
                 return Ok(None);
             }
             self.pending = Some(PendingFollowUp { anchor: None, ..p });
-            if !(v.visible(p.entry)? || v.visible("collect_dishes")? || v.visible("upgrade")?) {
+            // Santa is also visible behind dimmed menus. Require a fresh lit
+            // sidebar portrait in addition to the scene match.
+            let entry_visible = v.visible(p.entry)?;
+            if !entry_visible
+                && (p.entry == santa::ENTRY
+                    || !(v.visible("collect_dishes")? || v.visible("upgrade")?))
+            {
                 return Ok(None);
             }
             let Some(scene) = safe_scene(v.frame.width, v.frame.height) else {
@@ -3580,6 +3606,45 @@ mod tests {
         assert_eq!(r.action(2000, &scene)?.kind, ActionKind::RapidTap);
         assert_eq!(r.tick(9999, &[OFFLINE_ENTRY])?, None);
         assert_eq!(r.action(10000, &scene)?.id, OFFLINE_ENTRY);
+        Ok(())
+    }
+
+    #[test]
+    fn santa_entry_requires_a_fresh_portrait_and_real_scene_target() -> Result<()> {
+        let mut r = Rig::default();
+        let hud = &[santa::ENTRY, santa::ENTITY, "upgrade"];
+        r.rejected(0, hud, santa::ENTRY);
+        assert_eq!(r.action(1, hud)?.id, santa::ENTRY);
+        assert_eq!(r.tick(800, hud)?, None);
+        assert_eq!(r.tick(901, &[santa::ENTRY, "upgrade"])?, None);
+        assert_eq!(r.tick(1000, &[santa::ENTITY, "upgrade"])?, None);
+        assert_eq!(r.action(1200, hud)?.id, santa::ENTITY);
+        assert_eq!(r.tick(1250, hud)?, None);
+        let reward = &[santa::REWARD, santa::DOUBLE, "upgrade"];
+        r.rejected(1300, reward, santa::REWARD);
+        assert_eq!(r.action(1400, reward)?.kind, ActionKind::ClickBackdrop);
+        assert_eq!(r.tick(3400, reward)?, None);
+        assert_eq!(r.action(10500, hud)?.id, "upgrade");
+        Ok(())
+    }
+
+    #[test]
+    fn santa_double_requires_its_own_success_title_pass_and_event() -> Result<()> {
+        let mut r = Rig::default();
+        r.c.privileges.ad_free_pass = true;
+        let reward = &[santa::REWARD, santa::DOUBLE, "claim_reward", "upgrade"];
+        r.c.random_events.santa_hat = false;
+        assert_eq!(r.tick(0, reward)?, None);
+        assert_eq!(r.tick(1, &[santa::ENTRY])?, None);
+        r.c.random_events.santa_hat = true;
+        r.c.features.auto_random_events = false;
+        assert_eq!(r.tick(2, reward)?, None);
+        r.c.features.auto_random_events = true;
+        assert_eq!(r.tick(3, &[santa::DOUBLE, "upgrade"])?, None);
+        assert_eq!(r.tick(4, &[santa::REWARD, "claim_reward"])?, None);
+        r.rejected(5, reward, santa::DOUBLE);
+        assert_eq!(r.action(6, reward)?.id, santa::DOUBLE);
+        assert_eq!(r.tick(3500, reward)?, None);
         Ok(())
     }
 
