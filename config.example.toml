@@ -57,6 +57,8 @@ double_reward = false
 [map_events]
 # 地图主题特别事件，独立于随机事件总开关。
 santa_hat = true
+# 闪光精灵瓶需要免广权益。
+fairy_bottle = false
 
 [anti_detect]
 # 单位除显式标注 secs 的字段外均为毫秒。边距为框宽/高的比例。

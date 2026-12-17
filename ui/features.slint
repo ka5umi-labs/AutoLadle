@@ -646,5 +646,15 @@ export component FeaturesPage inherits VerticalLayout {
             checked <=> AppState.draft-map-santa-hat;
             toggled(_) => { AppState.draft-edited(); }
         }
+
+        HairlineDivider { }
+
+        ToggleRow {
+            label: "闪光精灵瓶";
+            description: "需免广。点击左侧精灵瓶，定位蓝白闪光并领取双倍奖励";
+            checked <=> AppState.draft-map-fairy-bottle;
+            enabled: AppState.draft-ad-free-pass;
+            toggled(_) => { AppState.draft-edited(); }
+        }
     }
 }

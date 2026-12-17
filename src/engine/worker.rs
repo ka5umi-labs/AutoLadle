@@ -324,7 +324,7 @@ fn hud_interrupt(
             return Ok(Some("罐子精灵奖励抢占"));
         }
         if visible("jar_fairy_entry")? {
-            return Ok(Some("底部福罐入口抢占"));
+            return Ok(Some("底部罐子精灵入口抢占"));
         }
     }
     for id in super::state_machine::TRAVEL_PAGES
@@ -333,6 +333,7 @@ fn hud_interrupt(
         .chain(super::state_machine::daily::PAGES)
         .chain([
             santa::REWARD,
+            "fairy_bottle_reward_marker",
             "cat_gift_select_marker",
             "cat_gift_claim_marker",
             "cat_gift_done_marker",
@@ -352,6 +353,9 @@ fn hud_interrupt(
     }
     if cfg.map_events.santa_hat && visible(santa::ENTRY)? {
         return Ok(Some("圣诞老人入口抢占"));
+    }
+    if cfg.privileges.ad_free_pass && cfg.map_events.fairy_bottle && visible("fairy_bottle")? {
+        return Ok(Some("闪光精灵瓶入口抢占"));
     }
     if cfg.features.auto_random_events && visible("ferret_treasure")? {
         return Ok(Some("底部雪貂宝箱抢占"));
@@ -1097,6 +1101,7 @@ impl Worker {
             santa::REWARD,
             santa::DOUBLE,
             "frog_reward_marker",
+            "fairy_bottle_reward_marker",
             "snail_reward_marker",
             "butterfly_reward_marker",
             "offline_reward_marker",
@@ -1563,7 +1568,7 @@ mod tests {
                 c.features.auto_random_events = master;
                 c.random_events.jar_fairy = jar;
                 let lookup = |id| checked_match(&cache, &f, id, &flag, None);
-                let expected = (pass && master && jar).then_some("底部福罐入口抢占");
+                let expected = (pass && master && jar).then_some("底部罐子精灵入口抢占");
                 assert_eq!(
                     p.on_frame(&c, 55, &f, hold, lookup)?,
                     expected,

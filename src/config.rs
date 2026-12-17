@@ -172,10 +172,14 @@ impl Default for RandomEvents {
 #[serde(default, deny_unknown_fields)]
 pub struct MapEvents {
     pub santa_hat: bool,
+    pub fairy_bottle: bool,
 }
 impl Default for MapEvents {
     fn default() -> Self {
-        Self { santa_hat: true }
+        Self {
+            santa_hat: true,
+            fairy_bottle: false,
+        }
     }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -447,6 +451,7 @@ impl AppConfig {
         if !self.privileges.ad_free_pass
             && (self.tasks.daily_treasure_chest
                 || self.tasks.daily_free_gems
+                || self.map_events.fairy_bottle
                 || self.random_events.frog_prince
                 || self.random_events.jar_fairy
                 || self.random_events.butterfly
@@ -455,7 +460,7 @@ impl AppConfig {
                 || self.random_events.double_reward)
         {
             tracing::warn!(
-                "未开启免广告权限；即使已勾选，每日宝箱、每日免费钻石、青蛙、罐子、蝴蝶、蜗牛、离线与双倍奖励也不会执行"
+                "未开启免广告权限，每日宝箱、每日免费钻石、闪光精灵瓶、青蛙、罐子、蝴蝶、蜗牛、离线与双倍奖励均不会执行"
             );
         }
         Ok(())
@@ -465,6 +470,7 @@ impl AppConfig {
         if !self.privileges.ad_free_pass {
             self.tasks.daily_treasure_chest = false;
             self.tasks.daily_free_gems = false;
+            self.map_events.fairy_bottle = false;
             self.random_events.frog_prince = false;
             self.random_events.jar_fairy = false;
             self.random_events.double_reward = false;
@@ -508,6 +514,7 @@ mod tests {
         assert_eq!(cfg, AppConfig::default());
         cfg.tasks.daily_treasure_chest = true;
         cfg.tasks.daily_free_gems = true;
+        cfg.map_events.fairy_bottle = true;
         cfg.random_events.frog_prince = true;
         cfg.random_events.jar_fairy = true;
         cfg.random_events.double_reward = true;
@@ -531,6 +538,7 @@ mod tests {
                 && read.random_events.cat_gift
                 && read.random_events.cat_play
                 && read.map_events.santa_hat
+                && !read.map_events.fairy_bottle
                 && read.random_events.cat_feed
                 && read.random_events.recipe_bubble
                 && !read.random_events.double_reward

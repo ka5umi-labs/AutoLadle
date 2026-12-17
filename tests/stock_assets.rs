@@ -93,8 +93,8 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
     cache.validate_complete()?;
     assert_eq!(
         catalog.templates.len(),
-        100,
-        "stock manifest must ship all 100 IDs"
+        103,
+        "stock manifest must ship all 103 IDs"
     );
     for entry in catalog
         .templates
@@ -114,6 +114,8 @@ fn every_stock_template_fits_native_and_resized_game_canvases() -> Result<()> {
         "jar_fairy_entry",
         "cat_gift_claim_all",
         "santa_reward_x2",
+        "fairy_bottle",
+        "fairy_bottle_glow",
     ] {
         assert!(
             cache.requires_ad_free(id),

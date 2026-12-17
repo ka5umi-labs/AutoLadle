@@ -67,6 +67,8 @@ min_saturation = 0.07
 [[templates]]
 id = "frog_prince"
 file = "frog_prince.png"
+# Antler portrait: 1797500141219507300 (24,363,36,40), background masked.
+variants = ["frog_prince_antlers.png"]
 threshold = 0.88
 requires_ad_free = true
 roi = { anchor = "TopLeft", x = 0.0191570881, y = 0.2956989247, width = 0.1187739464, height = 0.1569892473 }
@@ -321,7 +323,37 @@ threshold = 0.78
 roi = { anchor = "Center", x = 0.00478927, y = 0.10752688, width = 0.39655172, height = 0.18279570 }
 min_saturation = 0.16
 requires_ad_free = true
-variants = ["claim_reward_arrows.png", "claim_reward_parchment.png", "jar_claim_reward.png"]
+variants = ["claim_reward_arrows.png", "claim_reward_parchment.png", "jar_claim_reward.png", "claim_reward_bottle.png"]
+
+# 1797500125518716700: winged bottle on the left rail (19,602,46,40).
+[[templates]]
+id = "fairy_bottle"
+file = "fairy_bottle.png"
+threshold = 0.90
+requires_ad_free = true
+roi = { anchor = "TopLeft", x = 0.019, y = 0.295, width = 0.125, height = 0.42 }
+click_bottom_box = { width = 12, height = 10 }
+click_offset_y = -9
+
+# Median over 12 flash phases (255,486,33,33). Correlate the central 17x17
+# only, but require blue halo coverage across the full 33x33.
+[[templates]]
+id = "fairy_bottle_glow"
+file = "fairy_bottle_glow.png"
+threshold = 0.69
+color_filter = "blue_flash"
+requires_ad_free = true
+roi = { anchor = "FullNormalized", x = 0.25, y = 0.26, width = 0.50, height = 0.46 }
+click_bottom_box = { width = 5, height = 5 }
+click_offset_y = -14
+
+# 1797500134879364400: only the bottle token (251,513,21,22) identifies
+# this reward. Its generic title and x2 button (225,575,72,24) are shared.
+[[templates]]
+id = "fairy_bottle_reward_marker"
+file = "fairy_bottle_reward_marker.png"
+threshold = 0.89
+roi = { anchor = "Center", x = -0.02, y = -0.009, width = 0.14, height = 0.06 }
 
 # client7.png: (254,492,15,30), (254,504,15,18). Close: client-1796042770067477300.png
 # raw (253,711,34,67), (253,740,34,38). Mid: 23x26 bilinear resize of the close body.
@@ -331,7 +363,8 @@ variants = ["claim_reward_arrows.png", "claim_reward_parchment.png", "jar_claim_
 [[templates]]
 id = "frog_entity"
 file = "frog_entity.png"
-variants = ["frog_entity_body.png", "frog_entity_close.png", "frog_entity_close_body.png", "frog_entity_mid_body.png", "frog_entity_rain_body.png"]
+# Antler body: masked mean of the two Dec 17 captures and 173150/f000006-7.
+variants = ["frog_entity_body.png", "frog_entity_close.png", "frog_entity_close_body.png", "frog_entity_mid_body.png", "frog_entity_rain_body.png", "frog_entity_antlers.png"]
 threshold = 0.89
 requires_ad_free = true
 click_bottom_box = { width = 3, height = 2 }
@@ -422,6 +455,9 @@ roi = { anchor = "BottomCenter", x = 0, y = 0.073, width = 0.18, height = 0.062 
 [[templates]]
 id = "jar_fairy_entry"
 file = "jar_fairy_entry.png"
+# Christmas ribbon and holly: align 173150/173327 frames to the 24x22
+# canvas patch (282,829) in 1797500010231022200. Exclude wobbling edges.
+variants = ["jar_fairy_entry_holly.png"]
 threshold = 0.88
 requires_ad_free = true
 roi = { anchor = "BottomCenter", x = 0.037, y = 0.0774, width = 0.105, height = 0.060 }

@@ -284,6 +284,9 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
         "santa_entity",
         "santa_reward_marker",
         "santa_reward_x2",
+        "fairy_bottle",
+        "fairy_bottle_glow",
+        "fairy_bottle_reward_marker",
         "butterfly_entity",
         "frog_prince",
         "butterfly",
@@ -384,6 +387,8 @@ fn standard_ids_require_every_declared_png_but_not_legacy_close_buttons() -> Tes
     );
     for id in [
         "frog_prince",
+        "fairy_bottle",
+        "fairy_bottle_glow",
         "jar_fairy",
         "jar_fairy_entry",
         "claim_reward",
@@ -1244,6 +1249,7 @@ fn gradient_recovers_flashing_text_only_on_the_authorized_button_color() -> Test
                         ColorFilter::RewardGreen => [v - 40, v + 19, v - 40],
                         ColorFilter::FreeTeal => [v - 45, v + 19, v + 1],
                         ColorFilter::LitCream => [v + 40, v + 20, v],
+                        ColorFilter::BlueFlash => return Err("flash is not a text filter".into()),
                     }
                 };
                 f.rgba[i..i + 3].copy_from_slice(&rgb);
@@ -1258,6 +1264,28 @@ fn gradient_recovers_flashing_text_only_on_the_authorized_button_color() -> Test
                 colored.then_some((35, 43))
             );
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn bottle_flash_rejects_cyan_butterfly_rays_and_dimmed_overlays() -> TestResult {
+    let (_dir, cfg) = fixture(false)?;
+    let art = image::open("assets/templates/fairy_bottle_glow.png")?.into_rgba8();
+    art.save(cfg.manifest_path.with_file_name("ad_marker.png"))?;
+    single_fixture(&cfg, "color_filter=\"blue_flash\"")?;
+    let mut cache = TemplateCache::load(&cfg)?;
+    cache.prepare(128, 96)?;
+    let mut f = frame(128, 96);
+    for (cyan, dim) in [(false, false), (true, false), (false, true)] {
+        for (x, y, p) in art.enumerate_pixels() {
+            let i = (((y + 35) * f.width + x + 40) * 4) as usize;
+            let [r, g, b, _] = p.0;
+            let rgb = [r, if cyan { b } else { g }, b];
+            f.rgba[i..i + 3].copy_from_slice(&rgb.map(|c| if dim { c / 2 } else { c }));
+        }
+        assert!(f.refresh_gray());
+        assert_eq!(cache.detect("button", &f).is_some(), !cyan && !dim);
     }
     Ok(())
 }

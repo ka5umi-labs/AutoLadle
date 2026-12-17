@@ -348,7 +348,7 @@ fn every_shipped_id_has_an_independent_corpus_label() -> Result<()> {
         annotated, declared,
         "annotate every default template across the entire corpus"
     );
-    assert_eq!(annotated.len(), 100);
+    assert_eq!(annotated.len(), 103);
     Ok(())
 }
 
@@ -371,6 +371,10 @@ const fn label(id: &'static str, present: &'static [u8], area: BoxPx) -> Label {
     Label { id, present, area }
 }
 const LABELS: &[Label] = &[
+    // Positive phases are covered by the December 17 map replay below.
+    label("fairy_bottle", &[], (0, 0, 0, 0)),
+    label("fairy_bottle_glow", &[], (0, 0, 0, 0)),
+    label("fairy_bottle_reward_marker", &[], (0, 0, 0, 0)),
     // Positive frames are in santa_replay.rs; this still checks every negative here.
     label("santa_entry", &[], (0, 0, 0, 0)),
     label("santa_entity", &[], (0, 0, 0, 0)),
@@ -4323,6 +4327,159 @@ fn game_capture(name: &str) -> Result<FrameBuffer> {
     assert!(frame.refresh_gray());
     assert_eq!(frame.strip_wechat_chrome(), TOP);
     Ok(frame)
+}
+
+#[test]
+fn dec17_map_rewards_replay_at_five_scales() -> Result<()> {
+    let dir = Path::new(ROOT).join("captures");
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    for (event, steps) in [
+        (
+            "jar_fairy",
+            &[
+                (
+                    "1797500010231022200",
+                    0,
+                    Some(("jar_fairy_entry", (285, 881, 324, 916))),
+                ),
+                (
+                    "1797500011681530200",
+                    1000,
+                    Some(("claim_reward", (236, 659, 374, 711))),
+                ),
+            ][..],
+        ),
+        (
+            "fairy_bottle",
+            &[
+                (
+                    "1797500125518716700",
+                    0,
+                    Some(("fairy_bottle", (31, 611, 53, 639))),
+                ),
+                (
+                    "1797500133671250700",
+                    1000,
+                    Some(("fairy_bottle_glow", (265, 496, 278, 509))),
+                ),
+                (
+                    "1797500134879364400",
+                    1500,
+                    Some(("claim_reward", (205, 569, 338, 622))),
+                ),
+            ][..],
+        ),
+        (
+            "frog_prince",
+            &[
+                (
+                    "1797500139688846100",
+                    0,
+                    Some(("frog_prince", (24, 362, 61, 404))),
+                ),
+                ("1797500141219507300", 1000, None),
+                (
+                    "1797500141219507300",
+                    1300,
+                    Some(("frog_entity", (265, 528, 284, 541))),
+                ),
+                (
+                    "1797500142282482600",
+                    1800,
+                    Some(("claim_reward", (205, 566, 338, 620))),
+                ),
+            ][..],
+        ),
+    ] {
+        if !dir
+            .join(format!("client-{}.png", steps[0].0))
+            .try_exists()?
+        {
+            continue;
+        }
+        let mut cfg = isolated();
+        cfg.privileges.ad_free_pass = true;
+        cfg.features.auto_random_events = event != "fairy_bottle";
+        cfg.map_events.fairy_bottle = event == "fairy_bottle";
+        cfg.random_events.frog_prince = event == "frog_prince";
+        cfg.random_events.jar_fairy = event == "jar_fairy";
+        for scale in SCALES {
+            let mut engine = AutomationEngine::new();
+            let now = Instant::now();
+            for &(stamp, ms, expected) in steps {
+                let original = game_capture(&format!("client-{stamp}.png"))?;
+                let frame = scaled(&original, scale)?;
+                cache.prepare(frame.width, frame.height)?;
+                let at = now + Duration::from_millis(ms);
+                let action = observe(&mut engine, &cfg, &frame, &cache, at)?;
+                // The jar title authorizes either its own x20 or the shared text crop.
+                let actual = action.map(|a| match a.id {
+                    "jar_claim_reward" if event == "jar_fairy" => "claim_reward",
+                    id => id,
+                });
+                assert_eq!(actual, expected.map(|(id, _)| id), "{event}/{ms} @ {scale}");
+                if let (Some(action), Some((_, area))) = (action, expected) {
+                    assert_eq!(action.kind, ActionKind::Click);
+                    let r = action.bounds;
+                    for (x, y) in [(r.x, r.y), (r.x + r.width - 1, r.y + r.height - 1)] {
+                        let (x, y) = original_point(x, y, &frame, &original);
+                        assert!(
+                            inside(area, x, y),
+                            "{event}/{ms} @ {scale}: {r:?} ({x},{y})"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dec17_fairy_bottle_tracks_the_flash_through_all_wing_phases() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    for stamp in [
+        "1797500125518716700",
+        "1797500126269282800",
+        "1797500127150544800",
+        "1797500127928141000",
+        "1797500128789084900",
+        "1797500129581538800",
+        "1797500130317297200",
+        "1797500131067747900",
+        "1797500131855548500",
+        "1797500132483756800",
+        "1797500133261567200",
+        "1797500133671250700",
+    ] {
+        let name = format!("client-{stamp}.png");
+        if !Path::new(ROOT).join("captures").join(&name).try_exists()? {
+            continue;
+        }
+        let original = game_capture(&name)?;
+        for scale in SCALES {
+            let frame = scaled(&original, scale)?;
+            cache.prepare(frame.width, frame.height)?;
+            assert!(cache.detect("fairy_bottle", &frame).is_some());
+            assert!(cache.detect("fairy_bottle_reward_marker", &frame).is_none());
+            let id = "fairy_bottle_glow";
+            let core = cache
+                .detect(id, &frame)
+                .and_then(|r| cache.action_rect(id, r))
+                .ok_or_else(|| problem(format!("lost flash {name} @ {scale}")))?;
+            let (x, y) = original_point(
+                core.x + core.width / 2,
+                core.y + core.height / 2,
+                &frame,
+                &original,
+            );
+            assert!(
+                inside((268, 499, 275, 506), x, y),
+                "{name} @ {scale}: {core:?}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]

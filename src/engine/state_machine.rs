@@ -115,10 +115,11 @@ pub(super) const TRAVEL_PAGES: [&str; 3] = [
     "travel_select_marker",
     "travel_list_marker",
 ];
-const HUD: [&str; 20] = [
+const HUD: [&str; 21] = [
     OFFLINE_ENTRY,
     JAR_ENTRY,
     santa::ENTRY,
+    "fairy_bottle",
     "ferret_treasure",
     "hot_air_balloon",
     "camera_mission",
@@ -137,18 +138,20 @@ const HUD: [&str; 20] = [
     "collect_dishes",
     "upgrade",
 ];
-const REWARDS: [(&str, &str); 5] = [
+const REWARDS: [(&str, &str); 6] = [
     ("offline_reward_marker", "offline_reward"),
     ("jar_reward_marker", "jar_fairy"),
     ("frog_reward_marker", "frog_prince"),
     ("butterfly_reward_marker", "butterfly"),
     ("snail_reward_marker", "event_snail"),
+    ("fairy_bottle_reward_marker", "fairy_bottle"),
 ];
 
 fn ad_entry(id: &str) -> bool {
     matches!(
         id,
         "frog_prince"
+            | "fairy_bottle"
             | "butterfly"
             | "event_snail"
             | "jar_fairy"
@@ -173,6 +176,7 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
         "cat_gift_entry" => f.auto_random_events && e.cat_gift,
         "cat_play_entry" => f.auto_random_events && e.cat_play,
         santa::ENTRY => c.map_events.santa_hat,
+        "fairy_bottle" => c.map_events.fairy_bottle,
         "camera_mission" => f.auto_random_events && e.camera_mission,
         "recipe_bubble" => f.auto_random_events && e.recipe_bubble,
         KITTY_ENTRY => f.auto_daily_tasks && c.tasks.baby_kitty_home,
@@ -215,6 +219,7 @@ fn needs_follow(id: &str) -> bool {
 fn scene_entity(entry: &str) -> Option<&'static str> {
     match entry {
         "frog_prince" => Some("frog_entity"),
+        "fairy_bottle" => Some("fairy_bottle_glow"),
         "event_snail" => Some("snail_entity"),
         santa::ENTRY => Some(santa::ENTITY),
         "butterfly" => Some("butterfly_entity"),
@@ -1527,11 +1532,11 @@ impl AutomationEngine {
                 return Ok(None);
             }
             self.pending = Some(PendingFollowUp { anchor: None, ..p });
-            // Santa is also visible behind dimmed menus. Require a fresh lit
-            // sidebar portrait in addition to the scene match.
+            // A glint can belong to another animation. Require the bottle's
+            // sidebar icon on the same frame, as with the Santa portrait.
             let entry_visible = v.visible(p.entry)?;
             if !entry_visible
-                && (p.entry == santa::ENTRY
+                && (matches!(p.entry, santa::ENTRY | "fairy_bottle")
                     || !(v.visible("collect_dishes")? || v.visible("upgrade")?))
             {
                 return Ok(None);
@@ -1973,7 +1978,10 @@ mod tests {
                         height: 42,
                     }
                 } else if id.ends_with("_entity")
-                    || matches!(id, "baby_kitty_nest" | "baby_kitty_reward_option")
+                    || matches!(
+                        id,
+                        "baby_kitty_nest" | "baby_kitty_reward_option" | "fairy_bottle_glow"
+                    )
                 {
                     ENTITY_HIT
                 } else {
@@ -2034,6 +2042,7 @@ mod tests {
         }
         fn grant(&mut self) {
             self.c.privileges.ad_free_pass = true;
+            self.c.map_events.fairy_bottle = true;
             let e = &mut self.c.random_events;
             e.frog_prince = true;
             e.butterfly = true;
@@ -3178,6 +3187,7 @@ mod tests {
             r.engine.reset_context();
             match entry {
                 "frog_prince" => r.c.random_events.frog_prince = false,
+                "fairy_bottle" => r.c.map_events.fairy_bottle = false,
                 "butterfly" => r.c.random_events.butterfly = false,
                 "event_snail" => r.c.random_events.event_snail = false,
                 _ => r.c.random_events.offline_reward = false,
@@ -3606,6 +3616,30 @@ mod tests {
         assert_eq!(r.action(2000, &scene)?.kind, ActionKind::RapidTap);
         assert_eq!(r.tick(9999, &[OFFLINE_ENTRY])?, None);
         assert_eq!(r.action(10000, &scene)?.id, OFFLINE_ENTRY);
+        Ok(())
+    }
+
+    #[test]
+    fn fairy_bottle_needs_pass_switch_fresh_icon_and_glow() -> Result<()> {
+        let mut r = Rig::default();
+        r.c.features.auto_random_events = false;
+        let hud = &["fairy_bottle", "fairy_bottle_glow"];
+        r.c.privileges.ad_free_pass = true;
+        assert_eq!(r.tick(0, hud)?, None);
+        r.c.map_events.fairy_bottle = true;
+        r.c.privileges.ad_free_pass = false;
+        assert_eq!(r.tick(1, hud)?, None);
+        r.c.privileges.ad_free_pass = true;
+        assert_eq!(r.action(2, hud)?.id, "fairy_bottle");
+        assert_eq!(r.tick(902, &["fairy_bottle"])?, None);
+        assert_eq!(r.tick(1000, &["fairy_bottle_glow", "upgrade"])?, None);
+        assert_eq!(r.action(1200, hud)?.id, "fairy_bottle_glow");
+        assert_eq!(r.tick(1300, &["claim_reward"])?, None);
+        assert_eq!(
+            r.action(1400, &["fairy_bottle_reward_marker", "claim_reward"])?
+                .id,
+            "claim_reward"
+        );
         Ok(())
     }
 

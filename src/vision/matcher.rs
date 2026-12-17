@@ -68,9 +68,20 @@ pub(super) enum ColorFilter {
     RewardGreen,
     FreeTeal,
     LitCream,
+    BlueFlash,
 }
 impl ColorFilter {
     fn passes(self, frame: &FrameBuffer, rect: Rect) -> bool {
+        if matches!(self, Self::BlueFlash) {
+            // A bright snowflake or a dimmed copy of the same animation is
+            // insufficient. Require a white center surrounded by saturated blue.
+            let x = rect.x + rect.width / 2;
+            let y = rect.y + rect.height / 2;
+            let i = (y * frame.width + x) as usize * 4;
+            if frame.rgba[i..i + 3].iter().any(|&c| c < 240) {
+                return false;
+            }
+        }
         // Stock reward text crops contain ~73% leaf green. White animated arrows,
         // text strokes and interpolation are allowed; a handful of green speckles is not.
         // Count exact coverage, stopping as soon as acceptance/rejection is guaranteed.
@@ -94,6 +105,14 @@ impl ColorFilter {
                     && r.abs_diff(b) <= 42;
                 covered += u64::from(match self {
                     Self::RewardGreen => leaf,
+                    // Check the full halo, including the masked-out rotating
+                    // rays. Butterfly pulses are cyan (green == blue).
+                    Self::BlueFlash => {
+                        b >= 246
+                            && g >= 204
+                            && b.saturating_sub(r) >= 25
+                            && b.saturating_sub(g) >= 6
+                    }
                     // The sidebar portrait stays cream at night, unlike the scene
                     // sprite. Correlation alone also matches behind dark overlays.
                     Self::LitCream => r >= 192 && g >= 162 && b >= 122 && r.saturating_sub(b) > 8,

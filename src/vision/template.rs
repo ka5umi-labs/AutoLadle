@@ -89,6 +89,9 @@ const REQUIRED: &[&str] = &[
     "santa_entity",
     "santa_reward_marker",
     "santa_reward_x2",
+    "fairy_bottle",
+    "fairy_bottle_glow",
+    "fairy_bottle_reward_marker",
     "butterfly_entity",
     "frog_prince",
     "butterfly",
@@ -292,6 +295,8 @@ fn mandatory_ad(id: &str) -> bool {
             | "daily_chest_ad"
             | "daily_gem_ad"
             | "frog_prince"
+            | "fairy_bottle"
+            | "fairy_bottle_glow"
             | "jar_fairy"
             | "double_reward"
             | "event_snail"
