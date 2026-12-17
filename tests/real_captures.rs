@@ -3575,6 +3575,64 @@ fn highlighted_jar_reward_requires_its_title_on_the_claim_frame() -> Result<()> 
 }
 
 #[test]
+fn snow_map_snail_after_sidebar_pan_lands_on_the_scarf_and_foot() -> Result<()> {
+    let incident = "20261217-173501-sidebar-backoff";
+    let Some(entry) = recorded_frame(incident, 17)? else {
+        return Ok(());
+    };
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.random_events.event_snail = true;
+    cfg.privileges.ad_free_pass = true;
+    for (n, mirror) in [(18, false), (19, false), (19, true)] {
+        let mut original =
+            recorded_frame(incident, n)?.ok_or_else(|| problem("missing pan frame"))?;
+        if mirror {
+            // Reverse the creature without moving the HUD to the wrong side.
+            for row in original
+                .rgba
+                .chunks_exact_mut(original.width as usize * 4)
+                .skip(420)
+                .take(70)
+            {
+                row.as_chunks_mut::<4>().0[220..322].reverse();
+            }
+        }
+        for scale in SCALES {
+            let mut engine = AutomationEngine::new();
+            let now = Instant::now();
+            let hud = scaled(&entry, scale)?;
+            cache.prepare(hud.width, hud.height)?;
+            assert_eq!(
+                observe(&mut engine, &cfg, &hud, &cache, now)?.map(|a| a.id),
+                Some("event_snail")
+            );
+            let frame = scaled(&original, scale)?;
+            let action = observe(
+                &mut engine,
+                &cfg,
+                &frame,
+                &cache,
+                now + Duration::from_millis(980),
+            )?
+            .ok_or_else(|| problem(format!("missed snow snail {n} @ {scale}, mirror={mirror}")))?;
+            assert_eq!(action.id, "snail_entity");
+            let r = action.bounds;
+            for (x, y) in [(r.x, r.y), (r.x + r.width - 1, r.y + r.height - 1)] {
+                let (x, y) = original_point(x, y, &frame, &original);
+                let x = if mirror { original.width - 1 - x } else { x };
+                assert!(
+                    inside((262, 471, 282, 484), x, y - TOP),
+                    "{n} @ {scale}: {r:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn mirrored_christmas_snails_keep_the_click_on_the_body() -> Result<()> {
     let Some(mut corpus) = Corpus::open()? else {
         return Ok(());

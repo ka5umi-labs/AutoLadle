@@ -346,9 +346,11 @@ roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.
 # Masks exclude the lawn; _right mirrors the creature around the same click axis.
 # Filtered Christmas body: rain frame 165437/f000017, crop (314,425,44,30).
 # Mask grass and subpixel-sensitive outlines; keep the opaque bottom click core.
+# Snow map 20261217-173501: mean of aligned 28x14 foot/scarf crops at x=258,
+# canvas y=360/471/472 in f000017-19. Mask animated edges and mirror.
 id = "snail_entity"
 file = "snail_entity.png"
-variants = ["snail_entity_body.png", "snail_entity_muffin_body.png", "snail_entity_xmas_body.png", "snail_entity_xmas_far.png", "snail_entity_xmas_far_right.png", "snail_entity_xmas_mid.png", "snail_entity_xmas_mid_right.png", "snail_entity_xmas_filtered.png"]
+variants = ["snail_entity_body.png", "snail_entity_muffin_body.png", "snail_entity_xmas_body.png", "snail_entity_xmas_far.png", "snail_entity_xmas_far_right.png", "snail_entity_xmas_mid.png", "snail_entity_xmas_mid_right.png", "snail_entity_xmas_filtered.png", "snail_entity_xmas_snow.png", "snail_entity_xmas_snow_right.png"]
 threshold = 0.90
 requires_ad_free = true
 click_bottom_box = { width = 16, height = 10 }
