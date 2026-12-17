@@ -19,6 +19,49 @@ impl VisionDetector for NoTemplates {
 }
 
 #[test]
+#[ignore = "requires the 548×1010 client screenshot of the stalled three-hat game"]
+fn three_hat_glow_after_shuffle_dispatches_once() -> Result<()> {
+    let client = image::open("captures/client-1797504598318171500.png")?;
+    let game = client.crop_imm(0, 55, 548, 955);
+    let cfg = AppConfig::default();
+    for width in [548, 400, 522, 592] {
+        let height = 955 * width / 548;
+        let rgba = game
+            .resize_exact(width, height, image::imageops::FilterType::Triangle)
+            .into_rgba8();
+        let mut frame = FrameBuffer {
+            width,
+            height,
+            rgba: rgba.into_raw(),
+            gray: vec![],
+        };
+        assert!(frame.refresh_gray());
+        let mut engine = AutomationEngine::new();
+        let origin = Instant::now();
+        // The still cannot tell us the prize location. Check the selection
+        // gate, bounds and single dispatch, not which of the hats was picked.
+        for ms in [0, 65, 130, 1500] {
+            let now = origin + Duration::from_millis(ms);
+            let plan = engine.plan(&cfg, &frame, &mut NoTemplates, now, true)?;
+            assert_eq!(plan.is_some(), ms == 65, "width={width} ms={ms}");
+            if let Some(plan) = plan {
+                let a = plan.action();
+                assert_eq!((a.id, a.kind), ("santa_hat", ActionKind::Click));
+                assert!(
+                    [(274, 448), (201, 577), (343, 577)]
+                        .into_iter()
+                        .any(|(x, y)| {
+                            a.x.abs_diff(x * width / 548) < 16 && a.y.abs_diff(y * width / 548) < 16
+                        })
+                );
+                assert!(engine.finish_at(plan, Ok(()), now)?.is_some());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires ffmpeg and the three original captures/圣诞老人 videos"]
 fn santa_recordings() -> Result<()> {
     // Ground truth from the final candy reveal, not the opening position.

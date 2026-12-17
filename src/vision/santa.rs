@@ -143,22 +143,22 @@ impl<'a> Board<'a> {
             })
             && (-6..=6).any(|dx| cream(self.at(x + dx, y + 44)))
     }
-    fn halo(&self, x: i32, y: i32, four: bool) -> bool {
-        // In the square layout the lower rim is shaded. Sample the glow above
-        // the tip instead, allowing for the hats' idle bobbing.
+    fn halo(&self, x: i32, y: i32) -> bool {
+        // The glow pulses and the hats bob. On the 548×955 canvas the light
+        // below the brim peaks at +69 and is gone by +76. Look for a band
+        // above the tip or below the brim, not isolated bright pixels.
         let glowing = |[r, g, b]: Color| r >= 203 && g >= 221 && g - b >= 17 && g - r < 30;
-        if four {
-            return [-46, -43, -40].into_iter().any(|dy| {
-                (-3..=3)
-                    .filter(|i| glowing(self.at(x + 6 + i * 4, y + dy)))
-                    .count()
-                    >= 5
-            });
-        }
-        (-3..=3)
-            .filter(|i| glowing(self.at(x + i * 8, y + 76)))
-            .count()
-            >= 4
+        [-46, -43, -40].into_iter().any(|dy| {
+            (-3..=3)
+                .filter(|i| glowing(self.at(x + 6 + i * 4, y + dy)))
+                .count()
+                >= 5
+        }) || [69, 72, 76].into_iter().any(|dy| {
+            (-3..=3)
+                .filter(|i| glowing(self.at(x + i * 8, y + dy)))
+                .count()
+                >= 4
+        })
     }
     pub(crate) fn read(&self, layout: Layout) -> Observation {
         match layout {
@@ -191,7 +191,7 @@ impl<'a> Board<'a> {
             if extra > 3 {
                 return Observation::Unclear;
             }
-            return if slots.into_iter().all(|(x, y)| self.halo(x, y, N == 4)) {
+            return if slots.into_iter().all(|(x, y)| self.halo(x, y)) {
                 Observation::Selectable
             } else {
                 Observation::Seated
@@ -351,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn extra_red_hats_block_selection_even_when_the_three_slots_glow() {
+    fn three_hats_require_all_halos_but_allow_shifted_light_bands() {
         let mut frame = FrameBuffer {
             width: 592,
             height: 1280,
@@ -375,18 +375,18 @@ mod tests {
         for (x, y) in [(296, 595), (216, 736), (372, 736)] {
             paint(&mut frame, x - 24, y - 28, 49, 56, red);
             paint(&mut frame, x - 34, y + 38, 69, 21, white);
-            paint(&mut frame, x - 34, y + 70, 69, 12, [230, 245, 190]);
         }
-        assert_eq!(
-            Board::find(&frame).map(|b| b.read(Layout::Three)),
-            Some(Observation::Selectable)
-        );
+        let read = |frame: &FrameBuffer| Board::find(frame).map(|b| b.read(Layout::Three));
+        assert_eq!(read(&frame), Some(Observation::Seated));
+        let glow = [230, 245, 190];
+        paint(&mut frame, 288, 595 - 44, 29, 3, glow);
+        paint(&mut frame, 216 - 26, 736 + 68, 53, 3, glow);
+        assert_eq!(read(&frame), Some(Observation::Seated));
+        paint(&mut frame, 372 - 26, 736 + 75, 53, 3, glow);
+        assert_eq!(read(&frame), Some(Observation::Selectable));
         for x in [185, 407] {
             paint(&mut frame, x - 24, 570, 49, 56, red);
         }
-        assert_eq!(
-            Board::find(&frame).map(|b| b.read(Layout::Three)),
-            Some(Observation::Unclear)
-        );
+        assert_eq!(read(&frame), Some(Observation::Unclear));
     }
 }
