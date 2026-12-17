@@ -520,16 +520,6 @@ export component FeaturesPage inherits VerticalLayout {
             }
         }
 
-        HairlineDivider { }
-
-        ToggleRow {
-            label: "圣诞帽找礼物";
-            description: "自动进入、跟踪三帽并结算，免广领取双倍；五帽请手动选帽";
-            checked <=> AppState.draft-event-santa-hat;
-            enabled: AppState.draft-auto-random-events;
-            toggled(_) => { AppState.draft-edited(); }
-        }
-
         // Sub-group B: Ad-free exclusive recessed container
         Rectangle {
             property <bool> ad-events-enabled: AppState.draft-auto-random-events && AppState.draft-ad-free-pass;
@@ -643,6 +633,18 @@ export component FeaturesPage inherits VerticalLayout {
                     }
                 }
             }
+        }
+    }
+
+    SectionGroup {
+        title: "地图主题特别事件";
+        header-divider: true;
+
+        ToggleRow {
+            label: "圣诞帽找礼物";
+            description: "自动进入、跟踪三帽或四帽并选帽，免广领取双倍；漏帧时按估计位置选择";
+            checked <=> AppState.draft-map-santa-hat;
+            toggled(_) => { AppState.draft-edited(); }
         }
     }
 }

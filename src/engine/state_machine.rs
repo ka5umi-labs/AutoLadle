@@ -172,7 +172,7 @@ fn enabled(c: &AppConfig, id: &str) -> bool {
         "offline_reward" | OFFLINE_ENTRY => f.auto_random_events && e.offline_reward,
         "cat_gift_entry" => f.auto_random_events && e.cat_gift,
         "cat_play_entry" => f.auto_random_events && e.cat_play,
-        santa::ENTRY => f.auto_random_events && e.santa_hat,
+        santa::ENTRY => c.map_events.santa_hat,
         "camera_mission" => f.auto_random_events && e.camera_mission,
         "recipe_bubble" => f.auto_random_events && e.recipe_bubble,
         KITTY_ENTRY => f.auto_daily_tasks && c.tasks.baby_kitty_home,
@@ -3612,6 +3612,7 @@ mod tests {
     #[test]
     fn santa_entry_requires_a_fresh_portrait_and_real_scene_target() -> Result<()> {
         let mut r = Rig::default();
+        r.c.features.auto_random_events = false;
         let hud = &[santa::ENTRY, santa::ENTITY, "upgrade"];
         r.rejected(0, hud, santa::ENTRY);
         assert_eq!(r.action(1, hud)?.id, santa::ENTRY);
@@ -3633,13 +3634,11 @@ mod tests {
         let mut r = Rig::default();
         r.c.privileges.ad_free_pass = true;
         let reward = &[santa::REWARD, santa::DOUBLE, "claim_reward", "upgrade"];
-        r.c.random_events.santa_hat = false;
+        r.c.map_events.santa_hat = false;
         assert_eq!(r.tick(0, reward)?, None);
         assert_eq!(r.tick(1, &[santa::ENTRY])?, None);
-        r.c.random_events.santa_hat = true;
+        r.c.map_events.santa_hat = true;
         r.c.features.auto_random_events = false;
-        assert_eq!(r.tick(2, reward)?, None);
-        r.c.features.auto_random_events = true;
         assert_eq!(r.tick(3, &[santa::DOUBLE, "upgrade"])?, None);
         assert_eq!(r.tick(4, &[santa::REWARD, "claim_reward"])?, None);
         r.rejected(5, reward, santa::DOUBLE);

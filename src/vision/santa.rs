@@ -4,13 +4,38 @@ use super::{FrameBuffer, roi::Rect};
 
 // Coordinates on the 592x1280 reference, relative to the red frame's bottom
 // center. The rails are 390 pixels apart. Never stretch to the window height.
-const SLOTS: [(i32, i32); 3] = [(0, -280), (-80, -139), (76, -139)];
+const THREE: [(i32, i32); 3] = [(0, -280), (-80, -139), (76, -139)];
+const FOUR: [(i32, i32); 4] = [(-80, -280), (76, -280), (-80, -139), (76, -139)];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Layout {
+    Three,
+    Four,
+}
+
+impl Layout {
+    pub(crate) fn slots(self) -> &'static [(i32, i32)] {
+        match self {
+            Self::Three => &THREE,
+            Self::Four => &FOUR,
+        }
+    }
+}
+
+/// A permutation and its inverse produce identical silhouettes at complementary
+/// phases. Return only one orientation; temporal order resolves the direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Motion {
+    pub path: [usize; 4],
+    pub phase: u8, // sixteenths of one move
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Observation {
     Reveal(usize),
     Seated,
     Swap(usize, usize),
+    Shuffle(Motion),
     Selectable,
     Unclear,
 }
@@ -76,10 +101,11 @@ impl<'a> Board<'a> {
             bottom,
             span,
         };
+        // The lifted top-right hat can overlap the bottom of the cream header.
         [-155, 155]
             .into_iter()
             .all(|x| {
-                cream(board.at(x, -420)) && cream(board.at(x, -367)) && green(board.at(x, -277))
+                cream(board.at(x, -420)) && cream(board.at(x, -384)) && green(board.at(x, -277))
             })
             .then_some(board)
     }
@@ -94,8 +120,8 @@ impl<'a> Board<'a> {
             self.bottom + self.scale(y),
         )
     }
-    pub(crate) fn target(&self, slot: usize) -> Rect {
-        let (x, y) = SLOTS[slot];
+    pub(crate) fn target(&self, layout: Layout, slot: usize) -> Rect {
+        let (x, y) = layout.slots()[slot];
         Rect {
             x: (self.cx + self.scale(x - 13)) as u32,
             y: (self.bottom + self.scale(y)) as u32,
@@ -109,26 +135,41 @@ impl<'a> Board<'a> {
             .filter(|&(i, j)| red(self.at(x + i * 5, y + j * 5)))
             .count()
     }
-    fn revealed(&self, x: i32, y: i32) -> bool {
+    fn revealed(&self, x: i32, y: i32, four: bool) -> bool {
         // Tilted cap above the slot, candy stick between two exposed strips of felt.
-        self.crown(x + 27, y - 67) > 45
-            && [-32, 32]
-                .into_iter()
-                .all(|dx| green(self.at(x + dx, y + 10)))
+        (self.crown(x + 27, y - 67) > 45 || (four && self.crown(x + 60, y - 55) > 45))
+            && [-32, 32].into_iter().all(|dx| {
+                green(self.at(x + dx, y + 10)) || (four && green(self.at(x + dx, y + 17)))
+            })
             && (-6..=6).any(|dx| cream(self.at(x + dx, y + 44)))
     }
-    fn halo(&self, x: i32, y: i32) -> bool {
+    fn halo(&self, x: i32, y: i32, four: bool) -> bool {
+        // In the square layout the lower rim is shaded. Sample the glow above
+        // the tip instead, allowing for the hats' idle bobbing.
+        let glowing = |[r, g, b]: Color| r >= 203 && g >= 221 && g - b >= 17 && g - r < 30;
+        if four {
+            return [-46, -43, -40].into_iter().any(|dy| {
+                (-3..=3)
+                    .filter(|i| glowing(self.at(x + 6 + i * 4, y + dy)))
+                    .count()
+                    >= 5
+            });
+        }
         (-3..=3)
-            .filter(|i| {
-                let [r, g, b] = self.at(x + i * 8, y + 76);
-                r >= 203 && g >= 221 && g - b >= 17 && g - r < 30
-            })
+            .filter(|i| glowing(self.at(x + i * 8, y + 76)))
             .count()
             >= 4
     }
-    pub(crate) fn read(&self) -> Observation {
-        let scores = SLOTS.map(|(x, y)| self.crown(x, y));
-        let seated = SLOTS.map(|(x, y)| {
+    pub(crate) fn read(&self, layout: Layout) -> Observation {
+        match layout {
+            Layout::Three => self.fixed(THREE),
+            Layout::Four => self.fixed(FOUR),
+        }
+    }
+
+    fn fixed<const N: usize>(&self, slots: [(i32, i32); N]) -> Observation {
+        let scores = slots.map(|(x, y)| self.crown(x, y));
+        let seated = slots.map(|(x, y)| {
             [0, 10, 20]
                 .into_iter()
                 .filter(|dx| cream(self.at(x + dx, y + 48)))
@@ -136,12 +177,12 @@ impl<'a> Board<'a> {
                 >= 2
         });
         if scores.iter().all(|&n| n >= 65) && seated.iter().all(|&s| s) {
-            // Do not accept extra crowns outside the three confirmed positions.
+            // Do not accept extra crowns outside the confirmed positions.
             let extra = (-160..=160)
                 .step_by(16)
                 .flat_map(|x| (-310..=-50).step_by(16).map(move |y| (x, y)))
                 .filter(|&(x, y)| {
-                    SLOTS
+                    slots
                         .iter()
                         .all(|&(a, b)| (x - a).abs() > 51 || (y - b).abs() > 55)
                         && red(self.at(x, y))
@@ -150,24 +191,27 @@ impl<'a> Board<'a> {
             if extra > 3 {
                 return Observation::Unclear;
             }
-            return if SLOTS.into_iter().all(|(x, y)| self.halo(x, y)) {
+            return if slots.into_iter().all(|(x, y)| self.halo(x, y, N == 4)) {
                 Observation::Selectable
             } else {
                 Observation::Seated
             };
         }
-        for (i, (x, y)) in SLOTS.into_iter().enumerate() {
+        for (i, (x, y)) in slots.into_iter().enumerate() {
             if scores[i] < 37
-                && (0..3).all(|j| j == i || (scores[j] >= 65 && seated[j]))
-                && self.revealed(x, y)
+                && (0..N).all(|j| j == i || (scores[j] >= 65 && seated[j]))
+                && self.revealed(x, y, N == 4)
             {
                 return Observation::Reveal(i);
             }
         }
+        if N == 4 {
+            return Observation::Unclear;
+        }
         for (a, b, c) in [(0, 1, 2), (0, 2, 1), (1, 2, 0)] {
             if scores[a] < 55 && scores[b] < 55 && scores[c] >= 65 && seated[c] {
-                let (ax, ay) = SLOTS[a];
-                let (bx, by) = SLOTS[b];
+                let (ax, ay) = slots[a];
+                let (bx, by) = slots[b];
                 // Fast swaps may straddle the capture instant: accept either
                 // side of the midpoint, not just the exact overlap frame.
                 if (2..=4).any(|k| self.crown(ax + (bx - ax) * k / 6, ay + (by - ay) * k / 6) > 15)
@@ -178,11 +222,133 @@ impl<'a> Board<'a> {
         }
         Observation::Unclear
     }
+
+    // Match the *union* of crown silhouettes, not four independent centroids:
+    // at a crossing the two moving hats can be indistinguishable from one.
+    pub(crate) fn four_motion(&self) -> Option<Motion> {
+        // One representative of each nontrivial path up to time reversal:
+        // six pairs, three simultaneous pairs, four triangles and three cycles.
+        const PATHS: [[usize; 4]; 17] = [
+            [0, 1, 2, 3], // stationary competitor rejects tiny offsets at landing
+            [1, 0, 2, 3],
+            [2, 1, 0, 3],
+            [3, 1, 2, 0],
+            [0, 2, 1, 3],
+            [0, 3, 2, 1],
+            [0, 1, 3, 2],
+            [1, 0, 3, 2],
+            [2, 3, 0, 1],
+            [3, 2, 1, 0],
+            [1, 2, 0, 3],
+            [1, 3, 2, 0],
+            [2, 1, 3, 0],
+            [0, 2, 3, 1],
+            [1, 2, 3, 0],
+            [1, 3, 0, 2],
+            [2, 3, 1, 0],
+        ];
+        // Six reference pixels per bit. Compare 39 rows with XOR/popcount.
+        let mut seen = [0u64; 39];
+        for (row, bits) in seen.iter_mut().enumerate() {
+            for col in 0..42 {
+                if red(self.at(col * 6 - 125, row as i32 * 6 - 324)) {
+                    *bits |= 1 << col;
+                }
+            }
+        }
+        let mut best = None;
+        let (mut cost, mut second) = (u32::MAX, u32::MAX);
+        for path in PATHS {
+            let mut candidate = (u32::MAX, 0);
+            let stationary = path == [0, 1, 2, 3];
+            let phases = if stationary { 0..=0 } else { 2..=14 };
+            for phase in phases {
+                let mut predicted = [0u64; 39];
+                for (from, to) in path.into_iter().enumerate() {
+                    let (x, y) = FOUR[from];
+                    let (tx, ty) = FOUR[to];
+                    let x = x + (tx - x) * phase / 16 + 125;
+                    let y = y + (ty - y) * phase / 16 + 324;
+                    // Rounded crown approximated by three widening strips.
+                    for (top, bottom, left, right) in
+                        [(-34, -19, -11, 23), (-18, -1, -18, 26), (0, 26, -23, 25)]
+                    {
+                        let start = (x + left + 5) / 6;
+                        let end = (x + right) / 6 + 1;
+                        let mask = (1u64 << end) - (1u64 << start);
+                        for bits in &mut predicted
+                            [((y + top + 5) / 6) as usize..=((y + bottom) / 6) as usize]
+                        {
+                            *bits |= mask;
+                        }
+                    }
+                }
+                let error = predicted
+                    .iter()
+                    .zip(seen)
+                    .map(|(a, b)| (a ^ b).count_ones())
+                    .sum();
+                candidate = candidate.min((error, phase as u8));
+            }
+            if !stationary && candidate.0 < cost {
+                second = second.min(cost);
+                cost = candidate.0;
+                best = Some(Motion {
+                    path,
+                    phase: candidate.1,
+                });
+            } else {
+                second = second.min(candidate.0);
+            }
+        }
+        // Reject poor fits and ties between different paths.
+        best.filter(|_| cost <= 155 && second >= cost + 32)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn square_motion_distinguishes_cycles_and_simultaneous_swaps() {
+        let mut frame = FrameBuffer {
+            width: 390,
+            height: 460,
+            rgba: vec![0; 390 * 460 * 4],
+            gray: vec![0; 390 * 460],
+        };
+        for path in [[1, 3, 0, 2], [2, 3, 0, 1], [3, 1, 2, 0], [0, 2, 1, 3]] {
+            for phase in [4, 8, 12] {
+                frame.rgba.fill(0);
+                for (i, (x, y)) in FOUR.into_iter().enumerate() {
+                    let (tx, ty) = FOUR[path[i]];
+                    let cx = 195 + x + (tx - x) * phase / 16;
+                    let cy = 450 + y + (ty - y) * phase / 16;
+                    // A solid oval is deliberately not the classifier's strip mask.
+                    for dy in -33..=33 {
+                        for dx in -22..=22 {
+                            if 9 * dx * dx + 4 * dy * dy <= 66 * 66 {
+                                let index = ((cy + dy) * 390 + cx + dx + 4) as usize * 4;
+                                frame.rgba[index..index + 3].copy_from_slice(&[221, 130, 128]);
+                            }
+                        }
+                    }
+                }
+                let board = Board {
+                    frame: &frame,
+                    cx: 195,
+                    bottom: 450,
+                    span: 390,
+                };
+                let obs = board.four_motion();
+                assert_eq!(obs.map(|m| m.path), Some(path), "phase={phase}");
+                if path == [1, 3, 0, 2] {
+                    assert!(obs.is_some_and(|m| i32::from(m.phase).abs_diff(phase) <= 1));
+                }
+            }
+        }
+    }
 
     #[test]
     fn extra_red_hats_block_selection_even_when_the_three_slots_glow() {
@@ -212,14 +378,14 @@ mod tests {
             paint(&mut frame, x - 34, y + 70, 69, 12, [230, 245, 190]);
         }
         assert_eq!(
-            Board::find(&frame).map(|b| b.read()),
+            Board::find(&frame).map(|b| b.read(Layout::Three)),
             Some(Observation::Selectable)
         );
         for x in [185, 407] {
             paint(&mut frame, x - 24, 570, 49, 56, red);
         }
         assert_eq!(
-            Board::find(&frame).map(|b| b.read()),
+            Board::find(&frame).map(|b| b.read(Layout::Three)),
             Some(Observation::Unclear)
         );
     }

@@ -1,7 +1,7 @@
 //! A round owns the modal even when automatic selection is disabled. Never
 //! infer the prize from a final screenshot, or retry after an attempted pick.
 use super::{Action, ActionKind, AutomationEngine, View, VisionDetector};
-use crate::vision::santa::{Board, Observation};
+use crate::vision::santa::{Board, Layout, Motion, Observation};
 use std::time::{Duration, Instant};
 
 pub(in crate::engine) const ENTRY: &str = "santa_entry";
@@ -9,10 +9,13 @@ pub(super) const ENTITY: &str = "santa_entity";
 pub(in crate::engine) const REWARD: &str = "santa_reward_marker";
 pub(in crate::engine) const DOUBLE: &str = "santa_reward_x2";
 const PICK: &str = "santa_hat";
-const SWAPS: usize = 7; // three exchanges, a pause, then four in the recorded variant
+const THREE_SWAPS: usize = 7; // three exchanges, a pause, then four in the recorded variant
 
 #[derive(Debug, Default)]
 pub(super) struct Round {
+    layout: Option<Layout>,
+    estimated: bool,
+    motion: Option<(Motion, u8)>, // first sample and most recent phase
     started: Option<Instant>,
     last: Option<Instant>,
     reveal: Option<usize>,
@@ -27,54 +30,92 @@ pub(super) struct Round {
 impl Round {
     #[cfg(windows)]
     pub(super) fn delay(&self) -> Option<Duration> {
-        if self.started.is_none() || self.done {
+        let started = self.started?;
+        if self.done {
             None
-        } else if self.prize.is_none() {
+        } else if self.prize.is_none() || started.elapsed() > Duration::from_secs(14) {
             Some(Duration::from_millis(65))
         } else {
             Some(Duration::from_millis(16))
         }
     }
 
-    fn advance(&mut self, obs: Observation, now: Instant) -> Result<Option<usize>, &'static str> {
-        let start = *self.started.get_or_insert(now);
-        if now.duration_since(start) > Duration::from_secs(14) {
-            return Err("未确认三帽布局或完整换位，请手动选择");
+    fn observe(&mut self, board: &Board<'_>) -> Observation {
+        if let Some(layout) = self.layout {
+            let obs = board.read(layout);
+            if layout == Layout::Four
+                && self.settled
+                && obs == Observation::Unclear
+                && let Some(motion) = board.four_motion()
+            {
+                return Observation::Shuffle(motion);
+            }
+            return obs;
         }
+        for layout in [Layout::Three, Layout::Four] {
+            let obs = board.read(layout);
+            if matches!(obs, Observation::Reveal(_) | Observation::Selectable) {
+                self.layout = Some(layout);
+                return obs;
+            }
+        }
+        Observation::Unclear
+    }
+
+    fn finish_motion(&mut self) {
+        let Some((Motion { path, phase }, last)) = self.motion.take() else {
+            return;
+        };
+        // For a swap the inverse is identical. For a cycle, decreasing phase
+        // means the hats travelled in the opposite direction. With only one
+        // sample, use the nearer starting corners as a best-effort estimate.
+        if let Some(i) = self.prize {
+            let reverse = if path[path[i]] == i {
+                false
+            } else if phase.abs_diff(last) >= 2 {
+                last < phase
+            } else {
+                self.estimated = true;
+                phase > 8
+            };
+            self.prize = if reverse {
+                path.iter().position(|&to| to == i)
+            } else {
+                Some(path[i])
+            };
+        }
+        self.swaps += 1;
+    }
+
+    fn advance(&mut self, obs: Observation, now: Instant) -> Option<usize> {
+        let start = *self.started.get_or_insert(now);
         let last = self.last.replace(now);
         if self.prize.is_some()
             && last.is_some_and(|t| now.duration_since(t) > Duration::from_millis(150))
         {
-            return Err("跟踪中断，请手动选择");
-        }
-        if !matches!(obs, Observation::Reveal(_)) {
-            self.reveal = None;
+            self.estimated = true;
         }
         let glowing = std::mem::replace(&mut self.glowing, obs == Observation::Selectable);
         match obs {
-            Observation::Reveal(i) if self.prize.is_none() => {
+            Observation::Reveal(i) if !self.settled => {
                 if self.reveal.replace(i) == Some(i) {
                     self.prize = Some(i);
                 }
             }
-            Observation::Reveal(i) if self.swaps > 0 || self.prize != Some(i) => {
-                return Err("帽子已被揭开或礼物位置不一致，停止跟踪");
-            }
             Observation::Seated => {
+                if !self.settled && self.prize.is_none() && self.reveal.is_some() {
+                    self.prize = self.reveal;
+                    self.estimated = true;
+                }
                 self.settled = self.prize.is_some();
                 self.moving = None;
+                self.finish_motion();
             }
             Observation::Swap(a, b) if self.settled => {
-                if let Some(pair) = self.moving {
-                    if pair != (a, b) {
-                        return Err("换位之间未确认落位，请手动选择");
-                    }
-                } else {
+                if self.moving != Some((a, b)) {
+                    self.estimated |= self.moving.is_some();
                     self.moving = Some((a, b));
                     self.swaps += 1;
-                    if self.swaps > SWAPS {
-                        return Err("换位次数异常，请手动选择");
-                    }
                     self.prize = match self.prize {
                         Some(i) if i == a => Some(b),
                         Some(i) if i == b => Some(a),
@@ -82,15 +123,39 @@ impl Round {
                     };
                 }
             }
-            Observation::Selectable if glowing => {
-                if self.swaps == SWAPS && self.moving.is_none() {
-                    return Ok(self.prize);
+            Observation::Shuffle(motion) if self.settled => {
+                if let Some((first, last)) = &mut self.motion
+                    && first.path == motion.path
+                {
+                    *last = motion.phase;
+                } else {
+                    self.estimated |= self.motion.is_some();
+                    self.finish_motion();
+                    self.motion = Some((motion, motion.phase));
                 }
-                return Err("未看全礼物展示或七次换位，请手动选择");
+            }
+            Observation::Selectable if glowing => {
+                self.finish_motion();
+                let layout = self.layout?;
+                self.estimated |= self.prize.is_none()
+                    || self.moving.is_some()
+                    || now.duration_since(start) > Duration::from_secs(14)
+                    || match layout {
+                        Layout::Three => self.swaps != THREE_SWAPS,
+                        // The sparse recording shows at least five distinct moves,
+                        // not a known fixed count like the three-hat game.
+                        Layout::Four => self.swaps < 5,
+                    };
+                // Late attachment: never wait for manual input, but only pick
+                // inside a recognised, twice-confirmed selectable board.
+                return Some(
+                    self.prize
+                        .unwrap_or_else(|| rand::random_range(0..layout.slots().len())),
+                );
             }
             _ => {}
         }
-        Ok(None)
+        None
     }
 }
 
@@ -113,8 +178,11 @@ pub(in crate::engine) fn target_current(
     };
     match action.id {
         PICK => Board::find(frame).is_some_and(|board| {
-            board.read() == Observation::Selectable
-                && (0..3).any(|i| board.target(i).contains(action.x, action.y))
+            [Layout::Three, Layout::Four].into_iter().any(|layout| {
+                board.read(layout) == Observation::Selectable
+                    && (0..layout.slots().len())
+                        .any(|i| board.target(layout, i).contains(action.x, action.y))
+            })
         }),
         ENTRY => current() && !visible(REWARD) && Board::find(frame).is_none(),
         ENTITY => visible(ENTRY) && current() && !visible(REWARD) && Board::find(frame).is_none(),
@@ -176,24 +244,31 @@ impl AutomationEngine {
             v.notice(PICK, "发现圣诞帽面板，等待礼物展示");
         }
         let before = round.prize;
-        match round.advance(board.read(), v.now) {
-            Ok(Some(i)) => {
-                round.done = true;
-                let position = ["上方", "左下", "右下"][i];
-                v.notice(PICK, &format!("已跟踪七次换位，准备选择{position}圣诞帽"));
-                Self::action(v, PICK, board.target(i), ActionKind::Click)
+        let obs = round.observe(board);
+        if let Some(i) = round.advance(obs, v.now) {
+            round.done = true;
+            let layout = round.layout?;
+            let position = match layout {
+                Layout::Three => ["上方", "左下", "右下"][i],
+                Layout::Four => ["左上", "右上", "左下", "右下"][i],
+            };
+            let basis = if round.prize.is_none() {
+                "未看到礼物，随机"
+            } else if round.estimated {
+                "跟踪不完整，推测"
+            } else {
+                "跟踪完成，"
+            };
+            v.notice(
+                PICK,
+                &format!("记录到 {} 次换位，{basis}选择{position}圣诞帽", round.swaps),
+            );
+            Self::action(v, PICK, board.target(layout, i), ActionKind::Click)
+        } else {
+            if before.is_none() && round.prize.is_some() {
+                v.notice(PICK, "已定位棒棒糖，正在跟踪换位");
             }
-            Ok(None) => {
-                if before.is_none() && round.prize.is_some() {
-                    v.notice(PICK, "已定位棒棒糖，正在跟踪换位");
-                }
-                None
-            }
-            Err(reason) => {
-                round.done = true;
-                v.notice(PICK, reason);
-                None
-            }
+            None
         }
     }
 }
@@ -204,16 +279,19 @@ mod tests {
     use Observation::{Reveal, Seated, Selectable, Swap, Unclear};
 
     #[test]
-    fn follows_pairs_instead_of_assuming_a_fixed_permutation() -> Result<(), &'static str> {
+    fn follows_pairs_instead_of_assuming_a_fixed_permutation() {
         for (start, end) in [(0, 1), (1, 0), (2, 2)] {
-            let mut r = Round::default();
+            let mut r = Round {
+                layout: Some(Layout::Three),
+                ..Round::default()
+            };
             let mut now = Instant::now();
             let mut feed = |obs| {
                 now += Duration::from_millis(33);
                 r.advance(obs, now)
             };
             for obs in [Reveal(start), Reveal(start), Seated] {
-                assert_eq!(feed(obs)?, None);
+                assert_eq!(feed(obs), None);
             }
             for pair in [
                 Swap(0, 2),
@@ -225,37 +303,63 @@ mod tests {
                 Swap(0, 1),
             ] {
                 for obs in [pair, Unclear, pair, Seated] {
-                    assert_eq!(feed(obs)?, None);
+                    assert_eq!(feed(obs), None);
                 }
             }
-            assert_eq!(feed(Selectable)?, None);
-            assert_eq!(feed(Selectable)?, Some(end));
+            assert_eq!(feed(Selectable), None);
+            assert_eq!(feed(Selectable), Some(end));
         }
-        Ok(())
     }
 
     #[test]
-    fn missed_frames_or_incomplete_round_never_authorize_a_pick() -> Result<(), &'static str> {
-        let mut now = Instant::now();
-        for missing in [
-            vec![],
-            vec![Reveal(1)],
-            vec![Reveal(1), Reveal(1), Seated, Swap(1, 2), Seated],
-        ] {
-            let mut r = Round::default();
-            for obs in missing {
-                now += Duration::from_millis(33);
-                assert_eq!(r.advance(obs, now)?, None);
+    fn missing_evidence_still_requires_two_glows() {
+        let now = Instant::now();
+        let mut r = Round {
+            layout: Some(Layout::Four),
+            ..Round::default()
+        };
+        assert_eq!(r.advance(Selectable, now), None);
+        assert_eq!(r.advance(Unclear, now), None);
+        assert_eq!(r.advance(Selectable, now), None);
+        assert!(r.advance(Selectable, now).is_some_and(|i| i < 4));
+        assert!(r.estimated);
+
+        let mut r = Round {
+            layout: Some(Layout::Three),
+            ..Round::default()
+        };
+        for obs in [Reveal(0), Reveal(0), Seated, Swap(0, 1), Seated, Selectable] {
+            assert_eq!(r.advance(obs, now), None);
+        }
+        assert_eq!(
+            r.advance(Selectable, now + Duration::from_millis(250)),
+            Some(1)
+        );
+        assert!(r.estimated);
+    }
+
+    #[test]
+    fn square_cycles_need_temporal_direction_and_count_only_once() {
+        for (phases, expected) in [([3, 6, 9, 13], 0), ([13, 9, 6, 3], 3)] {
+            let mut round = Round {
+                layout: Some(Layout::Four),
+                ..Round::default()
+            };
+            let now = Instant::now();
+            for obs in [Reveal(2), Reveal(2), Seated] {
+                assert_eq!(round.advance(obs, now), None);
             }
-            assert_eq!(r.advance(Selectable, now)?, None);
-            assert!(r.advance(Selectable, now).is_err());
+            for phase in phases {
+                let obs = Observation::Shuffle(Motion {
+                    path: [1, 3, 0, 2],
+                    phase,
+                });
+                assert_eq!(round.advance(obs, now), None);
+            }
+            assert_eq!(round.advance(Seated, now), None);
+            assert_eq!(round.swaps, 1);
+            assert_eq!(round.prize, Some(expected));
+            assert!(!round.estimated);
         }
-        let mut r = Round::default();
-        for obs in [Reveal(0), Reveal(0), Seated, Swap(0, 1)] {
-            assert_eq!(r.advance(obs, now)?, None);
-        }
-        assert!(r.advance(Swap(1, 2), now).is_err());
-        assert!(r.advance(Seated, now + Duration::from_millis(200)).is_err());
-        Ok(())
     }
 }

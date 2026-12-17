@@ -45,7 +45,6 @@ recipe_bubble = true
 cat_feed = true
 cat_gift = true
 cat_play = true
-santa_hat = true
 # 下列项目同时要求 ad_free_pass；只声明账号实际已有的权益。
 butterfly = false
 event_snail = false
@@ -54,6 +53,10 @@ offline_reward = false
 jar_fairy = false
 frog_prince = false
 double_reward = false
+
+[map_events]
+# 地图主题特别事件，独立于随机事件总开关。
+santa_hat = true
 
 [anti_detect]
 # 单位除显式标注 secs 的字段外均为毫秒。边距为框宽/高的比例。

@@ -350,7 +350,7 @@ fn hud_interrupt(
     if visible("cat_feed_marker")? {
         return Ok(Some("进入猫咪喂食页"));
     }
-    if cfg.features.auto_random_events && cfg.random_events.santa_hat && visible(santa::ENTRY)? {
+    if cfg.map_events.santa_hat && visible(santa::ENTRY)? {
         return Ok(Some("圣诞老人入口抢占"));
     }
     if cfg.features.auto_random_events && visible("ferret_treasure")? {

@@ -100,6 +100,9 @@ fn santa_recordings() -> Result<()> {
 // Exercise the shipping templates and the ordinary priority queue together.
 struct Stock(autoladle::vision::template::TemplateCache);
 impl VisionDetector for Stock {
+    fn notice(&mut self, message: &str) {
+        eprintln!("{message}");
+    }
     fn detect(&mut self, frame: &FrameBuffer, id: &'static str) -> Result<Option<Detection>> {
         Ok(self
             .0
@@ -223,5 +226,63 @@ fn santa_entry_and_settlement() -> Result<()> {
         }
         eprintln!("{w}x{h}: day/night entry and both reward paths passed");
     }
+    Ok(())
+}
+
+// Use the native recorder's PNGs and timestamps: the MP4 can duplicate or drop
+// frames. This particular low-rate capture exercises the best-effort path.
+#[test]
+#[ignore = "requires the local four-hat diagnostic recording"]
+fn santa_four_hats() -> Result<()> {
+    let dir = std::path::Path::new("diagnostics/recordings/20261217-173340-25388");
+    let timeline = std::fs::read_to_string(dir.join("timeline.jsonl"))?;
+    let mut cfg = AppConfig::default();
+    cfg.features.auto_random_events = false;
+    cfg.privileges.ad_free_pass = true;
+    let empty = tempfile::tempdir()?;
+    cfg.templates.override_dir = empty.path().into();
+    let mut detector = Stock(autoladle::vision::template::TemplateCache::load(
+        &cfg.templates,
+    )?);
+    let mut engine = AutomationEngine::new();
+    let origin = Instant::now();
+    let mut start = None;
+    let mut actions = Vec::new();
+    for (index, line) in timeline.lines().enumerate().take(56) {
+        let row: serde_json::Value = serde_json::from_str(line)?;
+        let ms = row["timestamp_ms"]
+            .as_u64()
+            .ok_or_else(|| io::Error::other("timestamp_ms"))?;
+        let now = origin + Duration::from_millis(ms - *start.get_or_insert(ms));
+        let img = image::open(dir.join(format!("frames/r{index:06}.png")))?.into_rgba8();
+        let mut frame = FrameBuffer {
+            width: img.width(),
+            height: img.height(),
+            rgba: img.into_raw(),
+            gray: vec![],
+        };
+        assert!(frame.refresh_gray());
+        detector.0.prepare(frame.width, frame.height)?;
+        if let Some(plan) = engine.plan(&cfg, &frame, &mut detector, now, false)? {
+            let a = plan.action();
+            eprintln!("frame={index} {a:?}");
+            if a.id == "santa_hat" {
+                assert!((43..=45).contains(&index));
+                // The opening reveal is lower left, the final reveal is upper left.
+                assert!(a.x.abs_diff(198) < 16 && a.y.abs_diff(448) < 16);
+            }
+            actions.push(a.id);
+            assert!(engine.finish_at(plan, Ok(()), now)?.is_some());
+        }
+    }
+    assert_eq!(
+        actions,
+        [
+            "santa_entry",
+            "santa_entity",
+            "santa_hat",
+            "santa_reward_x2"
+        ]
+    );
     Ok(())
 }

@@ -145,7 +145,7 @@ pub(super) fn push_draft_to_ui(state: &AppState<'_>, cfg: &AppConfig) {
     state.set_draft_event_hot_air_balloon(r.hot_air_balloon);
     state.set_draft_event_cat_gift(r.cat_gift);
     state.set_draft_event_cat_play(r.cat_play);
-    state.set_draft_event_santa_hat(r.santa_hat);
+    state.set_draft_map_santa_hat(cfg.map_events.santa_hat);
     state.set_draft_event_camera_mission(r.camera_mission);
     state.set_draft_event_cat_feed(r.cat_feed);
     state.set_draft_event_recipe_bubble(r.recipe_bubble);
@@ -261,7 +261,7 @@ pub(super) fn read_draft_from_ui(
     cfg.random_events.hot_air_balloon = state.get_draft_event_hot_air_balloon();
     cfg.random_events.cat_gift = state.get_draft_event_cat_gift();
     cfg.random_events.cat_play = state.get_draft_event_cat_play();
-    cfg.random_events.santa_hat = state.get_draft_event_santa_hat();
+    cfg.map_events.santa_hat = state.get_draft_map_santa_hat();
     cfg.random_events.camera_mission = state.get_draft_event_camera_mission();
     cfg.random_events.cat_feed = state.get_draft_event_cat_feed();
     cfg.random_events.recipe_bubble = state.get_draft_event_recipe_bubble();

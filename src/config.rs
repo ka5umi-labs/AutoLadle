@@ -54,6 +54,7 @@ pub struct AppConfig {
     pub upgrade: Upgrade,
     pub tasks: Tasks,
     pub random_events: RandomEvents,
+    pub map_events: MapEvents,
     pub anti_detect: AntiDetect,
     pub window: Window,
     pub hotkeys: Hotkeys,
@@ -143,7 +144,6 @@ pub struct RandomEvents {
     pub cat_feed: bool,
     pub cat_gift: bool,
     pub cat_play: bool,
-    pub santa_hat: bool,
     pub hot_air_balloon: bool,
     pub camera_mission: bool,
     pub frog_prince: bool,
@@ -160,13 +160,22 @@ impl Default for RandomEvents {
             cat_feed: true,
             cat_gift: true,
             cat_play: true,
-            santa_hat: true,
             hot_air_balloon: true,
             camera_mission: true,
             frog_prince: false,
             jar_fairy: false,
             double_reward: false,
         }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapEvents {
+    pub santa_hat: bool,
+}
+impl Default for MapEvents {
+    fn default() -> Self {
+        Self { santa_hat: true }
     }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,7 +294,20 @@ impl Default for Templates {
 }
 impl AppConfig {
     pub fn load(path: &Path) -> Result<Self> {
-        let cfg: Self = toml::from_str(&fs::read_to_string(path)?)?;
+        // Before map events were independent, either switch could disable Santa.
+        // Migrate in memory; the next explicit save writes only the new key.
+        let mut table: toml::Table = toml::from_str(&fs::read_to_string(path)?)?;
+        let legacy = table
+            .get_mut("random_events")
+            .and_then(toml::Value::as_table_mut)
+            .and_then(|events| events.remove("santa_hat"))
+            .map(toml::Value::try_into::<bool>)
+            .transpose()?;
+        let has_map_events = table.contains_key("map_events");
+        let mut cfg: Self = table.try_into()?;
+        if !has_map_events {
+            cfg.map_events.santa_hat = cfg.features.auto_random_events && legacy.unwrap_or(true);
+        }
         cfg.validate()?;
         Ok(cfg)
     }
@@ -456,6 +478,31 @@ impl AppConfig {
 mod tests {
     use super::*;
     #[test]
+    fn santa_migration_preserves_effective_state_until_explicitly_changed() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        for (master, old, expected) in [
+            (true, true, true),
+            (false, true, false),
+            (true, false, false),
+        ] {
+            fs::write(
+                &path,
+                format!(
+                    "[features]\nauto_random_events = {master}\n[random_events]\nsanta_hat = {old}"
+                ),
+            )?;
+            let mut cfg = AppConfig::load(&path)?;
+            assert_eq!(cfg.map_events.santa_hat, expected);
+            cfg.map_events.santa_hat = true;
+            cfg.save(&path)?;
+            assert_eq!(AppConfig::load(&path)?, cfg);
+            assert_eq!(fs::read_to_string(&path)?.matches("santa_hat").count(), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn example_roundtrip_and_privileges() -> Result<()> {
         let mut cfg: AppConfig = toml::from_str(include_str!("../config.example.toml"))?;
         assert_eq!(cfg, AppConfig::default());
@@ -483,7 +530,7 @@ mod tests {
                 && !read.random_events.offline_reward
                 && read.random_events.cat_gift
                 && read.random_events.cat_play
-                && read.random_events.santa_hat
+                && read.map_events.santa_hat
                 && read.random_events.cat_feed
                 && read.random_events.recipe_bubble
                 && !read.random_events.double_reward
