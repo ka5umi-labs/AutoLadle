@@ -1,6 +1,6 @@
 //! Two ad-pass dailies. Only a committed HUD tap can authorize a visit. A
 //! successful ad tap advances the visit to a *non-clickable* phase, even if
-//! subsequent frames still show exactly the same badge and button.
+//! subsequent frames still show exactly the same ticket and button.
 use super::{
     Action, ActionKind, AppConfig, AutomationEngine, Duration, FrameBuffer, Instant, PANEL_SETTLE,
     Rect, Result, View, VisionDetector, encloses,
@@ -20,6 +20,7 @@ const SINGLE: &str = "daily_chest_single";
 const CHEST_AD: &str = "daily_chest_ad";
 const OPEN: &str = "daily_chest_open";
 const GEM_AD: &str = "daily_gem_ad";
+const TICKET: &str = "daily_gem_ticket";
 const CONFIRM: &str = "daily_gem_confirm";
 #[cfg(windows)]
 pub(in crate::engine) const CLICKS: [&str; 7] =
@@ -70,6 +71,7 @@ struct Visit {
     phase: Phase,
     since: Instant,
     aborted: bool,
+    empty_chest_since: Option<Instant>,
 }
 #[derive(Debug, Default)]
 struct Quota {
@@ -130,6 +132,7 @@ impl Daily {
             phase,
             since: now,
             aborted: false,
+            empty_chest_since: None,
         });
     }
     fn end(&mut self, now: Instant, claimed: bool, exhausted: bool) {
@@ -153,9 +156,10 @@ fn bounded(f: &FrameBuffer, id: &str, r: Rect) -> bool {
         MENU_HUD => (84, 64, 99, 77),
         GEM_HUD => (40, 0, 68, 6),
         ENTRY => (49, 17, 65, 28),
-        CHEST_AD => (24, 71, 46, 77),
+        CHEST_AD => (30, 72, 40, 75),
         OPEN => (20, 27, 32, 35),
-        GEM_AD => (14, 37, 36, 43),
+        GEM_AD => (15, 38, 33, 42),
+        TICKET => (13, 35, 28, 39),
         CONFIRM => (45, 54, 55, 57),
         _ => return false,
     };
@@ -174,7 +178,7 @@ fn bounded(f: &FrameBuffer, id: &str, r: Rect) -> bool {
     // actual target must contain the lit button colour on both observations.
     let minimum = match id {
         MENU_HUD | CHEST_AD | CONFIRM => 30,
-        GEM_AD => 4,
+        GEM_AD => 10,
         _ => return true,
     };
     if (f.width as usize)
@@ -191,7 +195,7 @@ fn bounded(f: &FrameBuffer, id: &str, r: Rect) -> bool {
             let (red, g, b) = (f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]);
             lit += u64::from(match id {
                 MENU_HUD => red > 180 && g > 180 && b > 180,
-                CHEST_AD => g > 190 && red < 185 && b < 185,
+                CHEST_AD => g > 190 && red < 185 && b < 185 && g.saturating_sub(b) >= 35,
                 CONFIRM => g > 192 && b > 180 && red < 180,
                 _ => red > 195 && g > 150 && red.saturating_sub(b) > 60,
             });
@@ -233,7 +237,7 @@ fn target(
         GEM_AD => {
             hit(STORE)?.is_some()
                 && hit(CARD)?.is_some()
-                && hit("daily_gem_ticket")?.is_some()
+                && hit(TICKET)?.is_some_and(|ticket| bounded(f, TICKET, ticket))
                 && hit("daily_gem_timer")?.is_none()
                 && hit(RECEIPT)?.is_none()
         }
@@ -242,17 +246,22 @@ fn target(
     };
     Ok(valid.then_some(r))
 }
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(in crate::engine) fn current(
     f: &FrameBuffer,
     cache: &crate::vision::template::TemplateCache,
     c: &AppConfig,
     a: Action,
 ) -> Result<bool> {
+    if (a.id == GEM_AD && !cache.is_ready("daily_gem_timer"))
+        || (a.id == CHEST_AD && !cache.is_ready("daily_chest_timer"))
+    {
+        return Ok(false);
+    }
     let r = target(f, c, a.id, |id| {
         Ok(cache.detect(id, f).and_then(|r| cache.action_rect(id, r)))
     })?;
-    Ok(r.is_some_and(|r| r.contains(a.x, a.y)))
+    Ok(a.bounds.contains(a.x, a.y) && r.is_some_and(|r| r.contains(a.x, a.y)))
 }
 impl<D: VisionDetector + ?Sized> View<'_, D> {
     fn daily_click(&mut self, id: &'static str) -> Result<Option<Action>> {
@@ -293,6 +302,10 @@ impl AutomationEngine {
                 !visit.phase.task().enabled(v.c) || v.now >= visit.since + super::PANEL_TTL;
         }
         let visit = self.daily.visit;
+        // Confirmation requires consecutive observations of the same page.
+        if let Some(s) = &mut self.daily.visit {
+            s.empty_chest_since = None;
+        }
         let phase = visit.filter(|s| !s.aborted).map(|s| s.phase);
         let waiting = |v: &View<'_, D>, delay| visit.is_some_and(|s| v.wait_until(s.since + delay));
         if v.visible(CHEST)? {
@@ -317,6 +330,16 @@ impl AutomationEngine {
                 let claimed = phase == Some(Phase::Opening) && !still_ready;
                 let exhausted =
                     matches!(phase, Some(Phase::Opening | Phase::Chest)) && !timer && !still_ready;
+                // A ticket can disappear for a frame before the timer or
+                // opening animation arrives. Only settle a stable single-draw
+                // page without either control, never a lone detection miss.
+                if exhausted && let Some(s) = &mut self.daily.visit {
+                    let since = visit.and_then(|v| v.empty_chest_since).unwrap_or(v.now);
+                    s.empty_chest_since = Some(since);
+                    if v.wait_until(since + PANEL_SETTLE) {
+                        return Ok(Some(None));
+                    }
+                }
                 self.daily.end(v.now, claimed, exhausted);
             } else {
                 if visit.is_some_and(|s| s.phase == Phase::Opening) && v.visible(OPEN)? {
@@ -393,7 +416,7 @@ impl AutomationEngine {
                     phase == Some(Phase::Confirmed) || (phase == Some(Phase::Buying) && timer);
                 let exhausted = matches!(phase, Some(Phase::Shop | Phase::Confirmed))
                     && !timer
-                    && !v.visible("daily_gem_ticket")?
+                    && !v.visible(TICKET)?
                     && !v.visible(GEM_AD)?;
                 self.daily.end(v.now, claimed, exhausted);
                 return Ok(Some(self.dismiss(v, STORE, None)));
@@ -422,7 +445,7 @@ mod tests {
     use crate::{engine::state_machine::Detection, error::AppError};
 
     const HUD: &[&str] = &[MENU_HUD, GEM_HUD];
-    const BADGE: &[&str] = &[MENU, ENTRY];
+    const MENU_WITH_CHEST: &[&str] = &[MENU, ENTRY];
     const READY: &[&str] = &[CHEST, SINGLE, CHEST_AD];
     const SPENT: &[&str] = &[CHEST, SINGLE, "daily_chest_timer"];
     const SHOP: &[&str] = &[STORE, CARD, "daily_gem_ticket", GEM_AD];
@@ -437,6 +460,7 @@ mod tests {
             CHEST_AD => (183, 699),
             OPEN => (135, 288),
             GEM_AD => (130, 380),
+            TICKET => (90, 346),
             CONFIRM => (268, 531),
             _ => (220, 230),
         };
@@ -521,7 +545,7 @@ mod tests {
         for n in 0..5 {
             let t = n * 72000;
             r.tick(t, HUD, MENU_HUD)?;
-            r.tick(t + 800, BADGE, ENTRY)?;
+            r.tick(t + 800, MENU_WITH_CHEST, ENTRY)?;
             r.tick(t + 1600, READY, CHEST_AD)?;
             r.tick(t + 1750, READY, "")?;
             r.tick(t + 2400, &[CHEST], "")?;
@@ -561,13 +585,13 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn missing_badge_manual_cooldowns_and_unexpected_exits_back_off() -> Result<()> {
+    fn missing_entry_manual_cooldowns_and_unexpected_exits_back_off() -> Result<()> {
         let mut r = Replay::new(Task::Chest);
         r.tick(0, HUD, MENU_HUD)?;
         r.tick(900, &[MENU], MENU)?;
         r.tick(60000, HUD, "")?;
         r.tick(66000, HUD, MENU_HUD)?;
-        r.tick(67000, BADGE, ENTRY)?;
+        r.tick(67000, MENU_WITH_CHEST, ENTRY)?;
         r.tick(68000, SPENT, CHEST)?;
         r.tick(132999, HUD, "")?;
         r.tick(133000, HUD, MENU_HUD)?;
@@ -599,7 +623,7 @@ mod tests {
                 r.cfg.privileges.ad_free_pass = true;
                 let (page, close) = if task == Task::Chest {
                     r.tick(1000, HUD, MENU_HUD)?;
-                    r.tick(2000, BADGE, ENTRY)?;
+                    r.tick(2000, MENU_WITH_CHEST, ENTRY)?;
                     (READY, CHEST)
                 } else {
                     r.tick(1000, HUD, GEM_HUD)?;
@@ -627,7 +651,7 @@ mod tests {
         r.cfg.features.auto_daily_tasks = false;
         r.engine.reset_context();
         r.tick(100, HUD, "")?;
-        r.tick(1000, BADGE, MENU)?;
+        r.tick(1000, MENU_WITH_CHEST, MENU)?;
         let mut r = Replay::new(Task::Gems);
         r.tick(0, HUD, GEM_HUD)?;
         r.tick(1000, SHOP, GEM_AD)?;
@@ -639,7 +663,150 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn rejected_input_cannot_authorize_shop_and_paid_offsets_are_vetoed() -> Result<()> {
+    fn exhausted_chest_needs_confirmation_and_blocks_menu_until_tomorrow() -> Result<()> {
+        let mut r = Replay::new(Task::Chest);
+        let empty = &[CHEST, SINGLE];
+        r.tick(0, HUD, MENU_HUD)?;
+        r.tick(1000, MENU_WITH_CHEST, ENTRY)?;
+        r.tick(2000, empty, "")?;
+        r.tick(2200, READY, CHEST_AD)?;
+        r.tick(2600, READY, "")?;
+        r.tick(3400, empty, "")?;
+        r.tick(3900, SPENT, CHEST)?;
+        assert!(!r.engine.daily.chest.exhausted);
+        r.tick(70000, HUD, MENU_HUD)?;
+        r.tick(71000, MENU_WITH_CHEST, ENTRY)?;
+        r.tick(72000, empty, "")?;
+        r.tick(72300, empty, "")?;
+        r.tick(73000, empty, CHEST)?;
+        r.tick(74000, MENU_WITH_CHEST, MENU)?;
+        assert!(r.engine.daily.chest.exhausted);
+        assert_eq!(r.engine.daily.chest.count, 1);
+        r.engine.reset_context();
+        r.tick(3600000, HUD, "")?;
+        r.engine.daily.day -= 1;
+        r.tick(3601000, HUD, MENU_HUD)?;
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_observation_vetoes_timer_missing_ticket_and_all_paid_slots() -> Result<()> {
+        for (task, id, page, timer) in [
+            (Task::Chest, CHEST_AD, READY, "daily_chest_timer"),
+            (Task::Gems, GEM_AD, SHOP, "daily_gem_timer"),
+        ] {
+            let mut r = Replay::new(task);
+            let check = |r: &Replay, markers: &[&str]| {
+                target(&r.frame, &r.cfg, id, |key| {
+                    Ok(markers.contains(&key).then(|| bounds(key)))
+                })
+            };
+            assert!(check(&r, page)?.is_some());
+            let mut cooldown = page.to_vec();
+            cooldown.push(timer);
+            assert!(check(&r, &cooldown)?.is_none());
+            if task == Task::Gems {
+                assert!(check(&r, &[STORE, CARD, GEM_AD])?.is_none());
+            }
+            r.cfg.privileges.ad_free_pass = false;
+            assert!(check(&r, page)?.is_none());
+            r.cfg.privileges.ad_free_pass = true;
+            // Give each paid control the *correct* colour. Geometry must veto
+            // it even when a manifest offset has moved a genuine free match.
+            for (x, y) in [
+                (345, 704),
+                (270, 380),
+                (405, 380),
+                (134, 554),
+                (270, 554),
+                (405, 554),
+                (134, 725),
+            ] {
+                if (task == Task::Chest) != (x == 345) {
+                    continue;
+                }
+                let moved = Rect { x, y, ..bounds(id) };
+                for yy in y..y + moved.height {
+                    for xx in x..x + moved.width {
+                        let i = ((yy * r.frame.width + xx) * 4) as usize;
+                        let rgb = if task == Task::Chest {
+                            [145, 226, 148]
+                        } else {
+                            [233, 201, 130]
+                        };
+                        r.frame.rgba[i..i + 3].copy_from_slice(&rgb);
+                    }
+                }
+                assert!(
+                    target(&r.frame, &r.cfg, id, |key| Ok(page
+                        .contains(&key)
+                        .then(|| if key == id { moved } else { bounds(key) })))?
+                    .is_none()
+                );
+            }
+            r.frame.rgba.fill(100);
+            assert!(check(&r, page)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pre_input_recapture_rejects_changed_pages_and_revoked_privilege() -> Result<()> {
+        use crate::vision::template::TemplateCache;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut cfg = AppConfig::load(&root.join("config.example.toml"))?;
+        let overrides = tempfile::tempdir()?;
+        cfg.templates.override_dir = overrides.path().into();
+        cfg.templates.manifest_path = root.join(&cfg.templates.manifest_path);
+        cfg.features.auto_daily_tasks = true;
+        cfg.tasks.daily_free_gems = true;
+        cfg.tasks.daily_treasure_chest = true;
+        let mut cache = TemplateCache::load(&cfg.templates)?;
+        for (id, ready, timer) in [
+            (CHEST_AD, "1797321693821774800", "1797321708021695000"),
+            (GEM_AD, "1797321712978200900", "1797321716547380000"),
+        ] {
+            let capture = |stamp| root.join(format!("captures/client-{stamp}.png"));
+            if !capture(ready).try_exists()? {
+                continue;
+            }
+            let load = |stamp| -> Result<FrameBuffer> {
+                let image = image::open(capture(stamp))?.into_rgba8();
+                let mut f = FrameBuffer {
+                    width: image.width(),
+                    height: image.height(),
+                    rgba: image.into_raw(),
+                    gray: Vec::new(),
+                };
+                assert!(f.refresh_gray());
+                assert_eq!(f.strip_wechat_chrome(), 55);
+                Ok(f)
+            };
+            let f = load(ready)?;
+            cache.prepare(f.width, f.height)?;
+            let bounds = cache
+                .detect(id, &f)
+                .and_then(|r| cache.action_rect(id, r))
+                .ok_or_else(|| AppError::Input(id.into()))?;
+            let a = Action {
+                id,
+                kind: ActionKind::Click,
+                bounds,
+                x: bounds.x + bounds.width / 2,
+                y: bounds.y + bounds.height / 2,
+                hold_ms: None,
+            };
+            cfg.privileges.ad_free_pass = true;
+            assert!(current(&f, &cache, &cfg, a)?);
+            assert!(!current(&load(timer)?, &cache, &cfg, a)?);
+            cfg.privileges.ad_free_pass = false;
+            assert!(!current(&f, &cache, &cfg, a)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rejected_input_cannot_authorize_shop() -> Result<()> {
         let mut r = Replay::new(Task::Gems);
         let p = r
             .engine
@@ -652,15 +819,6 @@ mod tests {
         );
         r.tick(1000, SHOP, STORE)?;
         r.cfg.tasks.daily_treasure_chest = true;
-        for (id, x, y) in [
-            (CHEST_AD, 345, 704),
-            (GEM_AD, 270, 380),
-            (GEM_AD, 134, 554),
-            (GEM_AD, 255, 866),
-        ] {
-            let moved = Rect { x, y, ..bounds(id) };
-            assert!(target(&r.frame, &r.cfg, id, |_| Ok(Some(moved)))?.is_none());
-        }
         r.tick(2000, &[GEM_HUD, MENU_HUD, "mail_banner"], "mail_banner")?;
         Ok(())
     }

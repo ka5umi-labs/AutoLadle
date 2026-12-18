@@ -1,9 +1,8 @@
 use super::FrameBuffer;
 
 impl FrameBuffer {
-    /// Detect a contiguous near-white toolbar *with dark capsule glyphs* and
-    /// a transition into several non-white rows. A white sky/splash is not
-    /// enough evidence. Measurements depend on row coverage, not OS DPI.
+    /// Look for the capsule ink, then the blank lower margin of the toolbar.
+    /// Snow is often almost white, but unlike the margin is tinted or textured.
     pub fn chrome_top_px(&self) -> u32 {
         if !self.valid() || self.width < 60 || self.height < 120 {
             return 0;
@@ -11,42 +10,57 @@ impl FrameBuffer {
         let w = self.width as usize;
         let limit = (self.height as usize * 12 / 100).min(self.height as usize - 1);
         let mut glyph_rows = 0;
-        let mut first_game_row = 0;
-        let mut nonwhite_rows = 0;
-        for (y, row) in self.rgba.chunks_exact(w * 4).take(limit + 3).enumerate() {
+        let mut margin = 0;
+        let mut edge = None;
+        let mut changed = 0;
+        let count = w.div_ceil(2);
+        for (y, row) in self.rgba.chunks_exact(w * 4).take(limit + 5).enumerate() {
             let mut white = 0;
+            let mut plain = 0;
             let mut ink = 0;
             for (x, px) in row.as_chunks::<4>().0.iter().enumerate().step_by(2) {
                 if px[..3].iter().all(|&v| v >= 242) {
                     white += 1;
+                    // A nearly white blue sky still has unequal channels.
+                    plain += usize::from(px[0] == px[1] && px[1] == px[2] && px[0] >= 253);
                 }
                 if x >= w * 3 / 4 && px[..3].iter().all(|&v| v < 195) {
                     ink += 1;
                 }
             }
-            let count = w.div_ceil(2);
             if y < 2 && white * 100 < count * 92 {
                 return 0;
             }
-            if white * 100 >= count * 58 {
-                if nonwhite_rows != 0 {
-                    return 0;
+            let textured = plain * 100 < count * 98;
+            if edge.is_none()
+                && glyph_rows >= 2
+                && margin >= 2
+                && textured
+                && (8..=limit).contains(&y)
+            {
+                edge = Some(y);
+                changed = 0;
+            }
+            // Keep the first changed row even across isolated white snow lines.
+            // A thin capsule border followed by blank padding is not the edge.
+            if let Some(start) = edge {
+                changed += usize::from(textured);
+                if y == start + 4 {
+                    if changed >= 3 {
+                        return start as u32;
+                    }
+                    edge = None;
                 }
-                if ink >= 2 {
-                    glyph_rows += 1;
-                }
+            } else if white * 100 < count * 58 {
+                return 0;
+            }
+            if plain == count {
+                margin += 1;
             } else {
-                if nonwhite_rows == 0 {
-                    first_game_row = y;
-                }
-                nonwhite_rows += 1;
-                if nonwhite_rows == 3 {
-                    return if (8..=limit).contains(&first_game_row) && glyph_rows >= 2 {
-                        first_game_row as u32
-                    } else {
-                        0
-                    };
-                }
+                margin = 0;
+            }
+            if edge.is_none() && ink >= 2 {
+                glyph_rows += 1;
             }
         }
         0
@@ -106,6 +120,33 @@ mod tests {
             assert_eq!(f.rgba.as_ptr(), p);
             assert_eq!(f.strip_wechat_chrome(), 0);
             assert_eq!(sample(scale, false).chrome_top_px(), 0);
+        }
+    }
+
+    #[test]
+    fn snowy_rows_and_flakes_do_not_move_the_edge() {
+        for scale in [1, 2, 3] {
+            let mut f = sample(scale, true);
+            let bar = 12 * scale;
+            for y in bar..bar + 12 {
+                for x in 0..f.width {
+                    let i = ((y * f.width + x) * 4) as usize;
+                    let rgb = if y == bar + 1 || x % 5 == 0 {
+                        [255; 3]
+                    } else if y == bar + 2 {
+                        [228, 242, 252]
+                    } else {
+                        [253, 254, 255]
+                    };
+                    f.rgba[i..i + 3].copy_from_slice(&rgb);
+                }
+            }
+            assert!(f.refresh_gray());
+            assert_eq!(f.strip_wechat_chrome(), bar);
+            assert_eq!(f.chrome_top_px(), 0);
+            f.rgba.fill(255);
+            assert!(f.refresh_gray());
+            assert_eq!(f.chrome_top_px(), 0);
         }
     }
 }

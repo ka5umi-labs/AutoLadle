@@ -32,7 +32,8 @@ id = "daily_mission"
 file = "daily_mission.png"
 threshold = 0.87
 requires_ad_free = false
-roi = { anchor = "TopRight", x = 0.0191570881, y = 0.1161290323, width = 0.1130268199, height = 0.0537634409 }
+# 右栏的限时入口可增减，红点相对剪贴板定位。
+roi = { anchor = "TopRight", x = 0.0191570881, y = 0.042, width = 0.1130268199, height = 0.48 }
 red_dot = { x = 25, y = -5, radius = 3 }
 
 # client28.png: raw client (x,y,w,h) = 469,641,26,17
@@ -172,7 +173,7 @@ roi = { anchor = "BottomCenter", x = -0.35153257, y = 0.01505376, width = 0.1590
 [[templates]]
 id = "camera_shutter"
 file = "camera_shutter.png"
-variants = ["camera_shutter_ring.png"]
+variants = ["camera_shutter_552.png"]
 threshold = 0.90
 roi = { anchor = "FullNormalized", x = 0.38, y = 0.69, width = 0.24, height = 0.17 }
 click_roi = { anchor = "BottomCenter", x = 0.0, y = 0.1935, width = 0.018, height = 0.008 }
@@ -779,7 +780,7 @@ source_scale = 1.02688172
 threshold = 0.85
 roi = { anchor = "FullNormalized", x = 0.574733, y = 0.305, width = 0.119, height = 0.084 }
 
-# 每日免广：541×955 游戏画布；屏蔽剩余次数中的可变数字，不屏蔽 /5、/3。
+# 每日免广：541×955 游戏画布。只匹配票券或「观看广告」，避开红点及整个次数文本。
 
 [[templates]]
 id = "daily_menu_hud"
@@ -811,7 +812,6 @@ file = "daily_chest_entry.png"
 source_scale = 1.02688172
 threshold = 0.82
 roi = { anchor = "FullNormalized", x = 0.50462107, y = 0.18534031, width = 0.13863216, height = 0.07539267 }
-red_dot = { x = 36, y = 7, radius = 3 }
 requires_ad_free = true
 
 [[templates]]
@@ -834,7 +834,6 @@ file = "daily_chest_ad.png"
 source_scale = 1.02688172
 threshold = 0.82
 roi = { anchor = "FullNormalized", x = 0.27541590, y = 0.69633508, width = 0.15711645, height = 0.08167539 }
-red_dot = { x = 72, y = 5, radius = 3 }
 requires_ad_free = true
 click_roi = { anchor = "FullNormalized", x = 0.32902033, y = 0.72460733, width = 0.04805915, height = 0.01884817 }
 color_filter = "reward_green"
@@ -874,7 +873,6 @@ file = "daily_gem_ad.png"
 source_scale = 1.02688172
 threshold = 0.82
 roi = { anchor = "FullNormalized", x = 0.14232902, y = 0.37172775, width = 0.21996303, height = 0.05759162 }
-red_dot = { x = 94, y = -2, radius = 3 }
 requires_ad_free = true
 
 [[templates]]

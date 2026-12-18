@@ -286,6 +286,62 @@ fn calibrated_scales(base: f64, calibrate: bool) -> impl Iterator<Item = f64> {
 fn native_scale() -> f64 {
     1.0
 }
+
+// On snow, the translucent shutter contains almost entirely map artwork.
+// Sample the thin cyan rim and its two flanks at the expected tap location.
+// A solid cyan control, a lone reward bubble or a dimmed rim must fail.
+fn shutter_ring(frame: &FrameBuffer, core: Rect) -> bool {
+    let scale = (f64::from(frame.width) / 522.).min(f64::from(frame.height) / 930.);
+    let cx = core.x + core.width / 2;
+    let cy = core.y + core.height / 2;
+    let mut missing = 0;
+    for i in 0..16 {
+        let (dy, dx) = (f64::from(i) * std::f64::consts::FRAC_PI_8).sin_cos();
+        let cyan = |radius: i32| {
+            let offset = |d: f64| (d * f64::from(radius) * scale).round() as i32;
+            let (Some(x), Some(y)) = (
+                cx.checked_add_signed(offset(dx)),
+                cy.checked_add_signed(offset(dy)),
+            ) else {
+                return false;
+            };
+            if x >= frame.width || y >= frame.height {
+                return false;
+            }
+            let [r, g, b, _] = frame.rgba.as_chunks::<4>().0[(y * frame.width + x) as usize];
+            g > 195 && b > 195 && g.min(b).saturating_sub(r) >= 95
+        };
+        if cyan(31) || cyan(46) || !(35..=42).any(cyan) {
+            missing += 1;
+            if missing > 2 {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// A play icon alone correlates strongly with the full pass template.
+// Require the blue ticket on the left AND the teal infinity on the right.
+fn pass_ticket(frame: &FrameBuffer, r: Rect) -> bool {
+    let mut blue = 0;
+    let mut teal = 0;
+    for y in r.y..r.y + r.height {
+        for x in r.x..r.x + r.width {
+            let [red, g, b, _] = frame.rgba.as_chunks::<4>().0[(y * frame.width + x) as usize];
+            if x < r.x + r.width / 2 {
+                blue +=
+                    u32::from(b > 210 && b.saturating_sub(red) > 35 && b.saturating_sub(g) > 12);
+            } else {
+                teal += u32::from(
+                    g.max(b) < 195 && g.saturating_sub(red) > 35 && b.saturating_sub(red) > 25,
+                );
+            }
+        }
+    }
+    blue.min(teal) * 50 >= r.width * r.height
+}
+
 fn mandatory_ad(id: &str) -> bool {
     matches!(
         id,
@@ -715,8 +771,8 @@ impl TemplateCache {
         }
         count
     }
-    /// Prefer the highest accepted full-resolution ZNCC. A butterfly identified
-    /// by its binary wing-and-pulse rule has an acceptance score of 1.0.
+    /// Prefer the highest accepted full-resolution ZNCC. Binary butterfly
+    /// and shutter-ring fallbacks have an acceptance score of 1.0.
     pub fn detect_scored(&self, id: &str, frame: &FrameBuffer) -> Option<(Rect, f64)> {
         if self.size != Some((frame.width, frame.height)) || !frame.valid() {
             return None;
@@ -726,6 +782,21 @@ impl TemplateCache {
         }
         let e = self.entries.get(id)?;
         let region = e.region?;
+        if id == "camera_shutter" {
+            let core =
+                e.spec
+                    .click_roi?
+                    .project(self.base.0, self.base.1, frame.width, frame.height)?;
+            if e.variants.is_empty() || !shutter_ring(frame, core) {
+                return None;
+            }
+            return self.static_match(e, frame, region).or(Some((core, 1.0)));
+        }
+        if matches!(id, "daily_gem_ticket" | "daily_chest_ad") {
+            return self
+                .static_match(e, frame, region)
+                .filter(|(r, _)| pass_ticket(frame, *r));
+        }
         self.static_match(e, frame, region).or_else(|| {
             if id != "butterfly_entity" || e.variants.is_empty() {
                 return None;
@@ -797,6 +868,12 @@ impl TemplateCache {
             || detected.y.checked_add(detected.height)? > h
         {
             return None;
+        }
+        if id == "camera_shutter" && !e.variants.is_empty() {
+            let core = e.spec.click_roi?.project(self.base.0, self.base.1, w, h)?;
+            if detected == core {
+                return Some(core);
+            }
         }
         let same_size = |p: &&Scaled| p.dimensions == (detected.width, detected.height);
         let variant = e

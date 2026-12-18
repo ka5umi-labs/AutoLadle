@@ -4699,6 +4699,175 @@ fn baby_kitty_house_real_capture_replay() -> Result<()> {
     Ok(())
 }
 
+const DEC18_INPUT: &str = "20261218-192525-input";
+const DEC18_MENU: &str = "client-1797593131318957600.png";
+const DEC18_GEMS: &str = "client-1797593134694255500.png";
+
+#[test]
+fn dec18_shutter_on_rails_and_snow_needs_the_cyan_rim() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut cfg = isolated();
+    cfg.features.auto_random_events = true;
+    cfg.random_events.camera_mission = true;
+    for n in 0..20 {
+        let Some(original) = recorded_frame("20261218-192225-stall", n)? else {
+            return Ok(());
+        };
+        assert_eq!(original.chrome_top_px(), 0);
+        let scales: &[u32] = if matches!(n, 0 | 19) {
+            &SCALES
+        } else {
+            &[1000]
+        };
+        for &scale in scales {
+            let f = scaled(&original, scale)?;
+            cache.prepare(f.width, f.height)?;
+            let (raw, score) = cache
+                .detect_scored("camera_shutter", &f)
+                .ok_or_else(|| problem(format!("shutter f{n} @ {scale}")))?;
+            let core = cache
+                .action_rect("camera_shutter", raw)
+                .ok_or_else(|| problem("no shutter core"))?;
+            for (x, y) in [
+                (core.x, core.y),
+                (core.x + core.width - 1, core.y + core.height - 1),
+            ] {
+                let (x, y) = original_point(x, y, &f, &original);
+                assert!(
+                    x.abs_diff(276) <= 7 && y.abs_diff(821) <= 7,
+                    "{n} {scale} {core:?}"
+                );
+            }
+            if n == 0 {
+                let a = observe(
+                    &mut AutomationEngine::new(),
+                    &cfg,
+                    &f,
+                    &cache,
+                    Instant::now(),
+                )?
+                .ok_or_else(|| problem("no shutter action"))?;
+                assert_eq!((a.id, a.bounds), ("camera_shutter", core));
+                println!("Dec 18 shutter {scale}: {score:.5} {raw:?} -> {core:?}");
+            }
+        }
+        if n == 0 {
+            let mut no_ring = fixture(&original);
+            paint(
+                &mut no_ring,
+                Rect {
+                    x: 230,
+                    y: 720,
+                    width: 92,
+                    height: 92,
+                },
+                [0, 255, 255],
+            );
+            assert!(no_ring.refresh_gray());
+            cache.prepare(552, 955)?;
+            assert!(cache.detect("camera_shutter", &no_ring).is_none());
+            let mut no_bubble = fixture(&original);
+            paint(
+                &mut no_bubble,
+                Rect {
+                    x: 230,
+                    y: 680,
+                    width: 94,
+                    height: 40,
+                },
+                [245; 3],
+            );
+            assert!(no_bubble.refresh_gray());
+            assert!(cache.detect("camera_shutter", &no_bubble).is_some());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dec18_clipboard_tracks_its_own_badge_across_sidebar_slots() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut cfg = isolated();
+    cfg.features.auto_daily_tasks = true;
+    cfg.tasks.daily_mission = true;
+    for n in [0, 2] {
+        let Some(hud) = recorded_frame(DEC18_INPUT, n)? else {
+            return Ok(());
+        };
+        for scale in SCALES {
+            let f = scaled(&hud, scale)?;
+            cache.prepare(f.width, f.height)?;
+            assert!(cache.detect("camera_shutter", &f).is_none());
+            let a = observe(
+                &mut AutomationEngine::new(),
+                &cfg,
+                &f,
+                &cache,
+                Instant::now(),
+            )?
+            .ok_or_else(|| problem(format!("clipboard missing {n} @ {scale}")))?;
+            let (x, y) = original_point(a.x, a.y, &f, &hud);
+            assert_eq!(a.id, "daily_mission");
+            assert!(inside((494, 231, 529, 267), x, y));
+        }
+        let mut clean = fixture(&hud);
+        paint(
+            &mut clean,
+            Rect {
+                x: 516,
+                y: 175,
+                width: 15,
+                height: 15,
+            },
+            [220; 3],
+        );
+        assert!(clean.refresh_gray());
+        cache.prepare(hud.width, hud.height)?;
+        assert!(cache.detect("daily_mission", &clean).is_none());
+        // Leave the unbadged clipboard and the other red dots in place.
+        for top in [55, 115, 235, 355, 415] {
+            let mut shifted = fixture(&clean);
+            for dy in 0..41 {
+                let src = ((174 + dy) * hud.width + 491) as usize * 4;
+                let dst = ((top + dy) * hud.width + 491) as usize * 4;
+                shifted.rgba[dst..dst + 164].copy_from_slice(&hud.rgba[src..src + 164]);
+            }
+            assert!(shifted.refresh_gray());
+            let r = cache
+                .detect("daily_mission", &shifted)
+                .ok_or_else(|| problem(format!("slot {top}")))?;
+            assert!(r.contains(509, top + 24));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn dec18_toolbar_reassembled_with_snow_frames() -> Result<()> {
+    let path = Path::new(ROOT).join("captures").join(DEC18_MENU);
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let header = image::open(path)?.into_rgba8();
+    // The original detector overcropped frames 15 and 19. Join the real
+    // toolbar to the retained bright rows without inventing the lost pixels.
+    for n in [15, 19] {
+        let Some(mut f) = recorded_frame("20261218-192300-input", n)? else {
+            return Ok(());
+        };
+        assert_eq!(f.chrome_top_px(), 0);
+        let h = f.height;
+        let mut rgba = header.as_raw()[..(TOP * f.width * 4) as usize].to_vec();
+        rgba.extend_from_slice(&f.rgba);
+        f.rgba = rgba;
+        f.height += TOP;
+        assert!(f.refresh_gray());
+        assert_eq!(f.strip_wechat_chrome(), TOP);
+        assert_eq!(f.height, h);
+    }
+    Ok(())
+}
+
 const DAILY_CAPTURES: &[&str] = &[
     "client-1797321691105870900.png",
     "client-1797321693821774800.png",
@@ -4736,6 +4905,98 @@ const DAILY_LABELS: &[Label] = &[
 ];
 
 #[test]
+fn dec18_partial_quotas_without_badges_and_ticket_vetoes() -> Result<()> {
+    let root = Path::new(ROOT);
+    let mut cache = stock_cache(root)?;
+    for (name, id) in [
+        (DEC18_MENU, "daily_chest_entry"),
+        (DEC18_GEMS, "daily_gem_ad"),
+    ] {
+        if root.join("captures").join(name).try_exists()? {
+            let f = game_capture(name)?;
+            cache.prepare(f.width, f.height)?;
+            assert!(cache.detect(id, &f).is_some());
+            assert!(cache.detect("camera_shutter", &f).is_none());
+        }
+    }
+    let Some(hud) = recorded_frame(DEC18_INPUT, 0)? else {
+        return Ok(());
+    };
+    let Some(menu) = recorded_frame(DEC18_INPUT, 1)? else {
+        return Ok(());
+    };
+    let Some(gems) = recorded_frame(DEC18_INPUT, 3)? else {
+        return Ok(());
+    };
+    let mut cfg = isolated();
+    cfg.features.auto_daily_tasks = true;
+    cfg.privileges.ad_free_pass = true;
+    cfg.tasks.daily_free_gems = true;
+    cfg.tasks.daily_treasure_chest = true;
+    let start = Instant::now();
+    for scale in SCALES {
+        let mut engine = AutomationEngine::new();
+        for (ms, original, expected) in [
+            (0, &hud, "daily_menu_hud"),
+            (1000, &menu, "daily_chest_entry"),
+            // Return to the HUD after the chest navigation times out.
+            (8000, &hud, "daily_gem_hud"),
+            (9000, &gems, "daily_gem_ad"),
+            (9500, &gems, ""),
+        ] {
+            let f = scaled(original, scale)?;
+            cache.prepare(f.width, f.height)?;
+            let now = start + Duration::from_millis(ms);
+            let plan = engine.plan(&cfg, &f, &mut RealDetector(&cache), now, true)?;
+            assert_eq!(
+                plan.as_ref().map_or("", |p| p.action().id),
+                expected,
+                "{ms} @ {scale}"
+            );
+            if let Some(p) = plan {
+                if expected == "daily_gem_ad" {
+                    let a = p.action();
+                    let (x, y) = original_point(a.x, a.y, &f, original);
+                    assert!(inside((88, 423, 198, 455), x, y));
+                }
+                engine.finish_at(p, Ok(()), now)?;
+            }
+        }
+    }
+    // Keep the play icon and gold text, remove only infinity.
+    let mut missing = fixture(&gems);
+    paint(
+        &mut missing,
+        Rect {
+            x: 112,
+            y: 348,
+            width: 23,
+            height: 16,
+        },
+        [233, 219, 201],
+    );
+    assert!(missing.refresh_gray());
+    cache.prepare(missing.width, missing.height)?;
+    assert!(cache.detect("daily_gem_ticket", &missing).is_none());
+    assert!(cache.detect("daily_gem_ad", &missing).is_some());
+    cfg.tasks.daily_treasure_chest = false;
+    let mut engine = AutomationEngine::new();
+    let p = engine
+        .plan(&cfg, &hud, &mut RealDetector(&cache), start, true)?
+        .ok_or_else(|| problem("gem HUD"))?;
+    engine.finish_at(p, Ok(()), start)?;
+    let p = engine.plan(
+        &cfg,
+        &missing,
+        &mut RealDetector(&cache),
+        start + Duration::from_secs(1),
+        true,
+    )?;
+    assert!(p.is_none_or(|p| p.action().kind == ActionKind::ClickBackdrop));
+    Ok(())
+}
+
+#[test]
 fn daily_free_captures() -> Result<()> {
     let root = Path::new(ROOT);
     if !DAILY_CAPTURES
@@ -4744,22 +5005,21 @@ fn daily_free_captures() -> Result<()> {
     {
         return Ok(());
     }
-    let frames = DAILY_CAPTURES
+    let mut frames = DAILY_CAPTURES
         .iter()
         .map(|name| game_capture(name))
         .collect::<Result<Vec<_>>>()?;
     let home = recorded_frame("20261214-205123-platform", 19)?;
     let mut cache = stock_cache(root)?;
-    // The other red dots remain visible. Removing only the relevant badge
-    // must veto the entry/ad, even though its ticket and price still match.
+    // Partial quotas lose the badge but keep their ticket and button.
     for (index, id, x, y) in [
         (0, "daily_chest_entry", 324, 255),
         (1, "daily_chest_ad", 236, 741),
         (7, "daily_gem_ad", 186, 424),
     ] {
-        let mut f = fixture(&frames[index]);
+        let f = &mut frames[index];
         paint(
-            &mut f,
+            f,
             Rect {
                 x: x - 6,
                 y: y - TOP - 6,
@@ -4770,7 +5030,42 @@ fn daily_free_captures() -> Result<()> {
         );
         assert!(f.refresh_gray());
         cache.prepare(f.width, f.height)?;
-        assert!(cache.detect(id, &f).is_none(), "{id} without badge");
+        assert!(cache.detect(id, f).is_some(), "{id} without badge");
+        // Replay the complete ad and receipt flows on the unbadged frames.
+        if id == "daily_chest_ad" {
+            let mut f = fixture(f);
+            // Erase the entire 4/5 counter including the slash. Neither a
+            // different numeral nor horizontal recentering may affect the hit.
+            paint(
+                &mut f,
+                Rect {
+                    x: 170,
+                    y: 706,
+                    width: 42,
+                    height: 21,
+                },
+                [144, 228, 149],
+            );
+            assert!(f.refresh_gray());
+            for scale in SCALES {
+                let resized = scaled(&f, scale)?;
+                cache.prepare(resized.width, resized.height)?;
+                assert!(cache.detect(id, &resized).is_some(), "{id} @ {scale}");
+            }
+            paint(
+                &mut f,
+                Rect {
+                    x: 192,
+                    y: 685,
+                    width: 25,
+                    height: 20,
+                },
+                [144, 228, 149],
+            );
+            assert!(f.refresh_gray());
+            cache.prepare(f.width, f.height)?;
+            assert!(cache.detect(id, &f).is_none(), "play without infinity");
+        }
     }
     for scale in SCALES {
         for (i, f) in home
