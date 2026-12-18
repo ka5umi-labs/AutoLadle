@@ -94,6 +94,7 @@ override_dir = "assets/templates_override"
 calibration_enabled = true
 
 [diagnostics]
+# 同时开启圣诞帽找礼物时，进入面板自动以 30 FPS 为目标录制，最多 30 秒。
 flight_recorder_enabled = true
 ring_buffer_frames = 20
 stall_scan_threshold = 20

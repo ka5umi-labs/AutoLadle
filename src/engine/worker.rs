@@ -9,7 +9,7 @@ use crate::{
     config::{AppConfig, Hotkeys},
     diagnostics::{
         ActionTrace, DetectionTrace, DiagnosticsRuntime, DiagnosticsWriter, FramePhase,
-        FrameTelemetry, OcrTrace, ReceiptTrace, WriterEvent,
+        FrameTelemetry, OcrTrace, ReceiptTrace, SANTA_FPS, WriterEvent,
     },
     error::{AppError, Result},
     platform::{
@@ -969,11 +969,16 @@ impl Worker {
         worker.reload(out);
         worker
     }
+    fn reset_context(&mut self, out: &Output<impl Fn()>) {
+        self.engine.reset_context();
+        self.diag.flight.reset_idle();
+        self.diag.reset_santa();
+        self.record_state(out);
+    }
     fn reload(&mut self, out: &Output<impl Fn()>) {
         self.cache = None;
         // Invalidate permissions/visits, not daily counts or cooldowns.
-        self.engine.reset_context();
-        self.diag.flight.reset_idle();
+        self.reset_context(out);
         match TemplateCache::load(&self.config.templates) {
             Ok(cache) => {
                 out.emit(Event::Templates(cache.statuses()));
@@ -987,8 +992,7 @@ impl Worker {
     }
     fn set_running(&mut self, value: bool, out: &Output<impl Fn()>) {
         self.running = value;
-        self.engine.reset_context();
-        self.diag.flight.reset_idle();
+        self.reset_context(out);
         self.schedule.reset(Instant::now());
         out.emit(Event::Running(value));
         let state = if value {
@@ -1006,8 +1010,7 @@ impl Worker {
         let w = match found {
             Ok(w) => w,
             Err(e) => {
-                self.engine.reset_context();
-                self.diag.flight.reset_idle();
+                self.reset_context(out);
                 self.last_chrome = None;
                 if self.last_window.take().is_some() || force {
                     out.window(format!("未锁定窗口：{e}"));
@@ -1025,8 +1028,7 @@ impl Worker {
             w.minimized,
         );
         if self.last_window.is_some_and(|prev| prev != key) {
-            self.engine.reset_context();
-            self.diag.flight.reset_idle();
+            self.reset_context(out);
             self.last_chrome = None;
         }
         if force || self.last_window != Some(key) {
@@ -1080,6 +1082,7 @@ impl Worker {
         if self.last_chrome != Some(chrome_top_px) {
             self.engine.reset_context();
             self.diag.flight.reset_idle();
+            self.diag.reset_santa();
             self.last_chrome = Some(chrome_top_px);
             out.info(format!(
                 "游戏画布 {} × {}；chrome_top_px = {chrome_top_px}",
@@ -1147,7 +1150,21 @@ impl Worker {
         );
         self.ocr.finish_frame();
         let planned = planned?;
-        let stall = self.engine.santa_delay().is_none()
+        let tracking = self.engine.santa_delay().is_some();
+        match self
+            .diag
+            .observe_santa(&cfg.diagnostics, tracking, Instant::now())
+        {
+            Ok(true) => out.info(format!("开始自动录制圣诞帽，目标 {SANTA_FPS} FPS")),
+            Ok(false) => {}
+            Err(e) => out.warn(format!("圣诞帽自动录制失败：{e}")),
+        }
+        if let Some(t) = self.diag.trace()
+            && let Some(state) = self.engine.santa_trace()
+        {
+            t.engine_state = state;
+        }
+        let stall = !tracking
             && planned.is_none()
             && self
                 .diag
@@ -1299,6 +1316,7 @@ impl Worker {
                         if self.diag.active() {
                             self.diag.advance_tick();
                             if let Ok(w) = self.window(out, false)
+                                && self.diag.active()
                                 && !w.minimized
                                 && let Ok((top, frame)) = self.capturer.capture_game(&w)
                             {
@@ -1354,7 +1372,16 @@ impl Worker {
                             }
                             Ok(false) if let Some(delay) = self.engine.santa_delay() => {
                                 failures = 0;
-                                delay
+                                // Use a real scan for the next video frame. A separate
+                                // capture here would compete with tracking for the DIB.
+                                if self.diag.active() {
+                                    delay.min(
+                                        (Duration::from_secs(1) / SANTA_FPS)
+                                            .saturating_sub(now.elapsed()),
+                                    )
+                                } else {
+                                    delay
+                                }
                             }
                             Ok(false) => {
                                 failures = 0;

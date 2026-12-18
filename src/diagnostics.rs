@@ -145,8 +145,12 @@ impl Default for RecordingEnd {
         }
     }
 }
+pub(crate) const SANTA_FPS: u32 = 30;
+const SANTA_TAIL: Duration = Duration::from_secs(5);
+
 #[derive(Debug)]
 pub struct DebugRecorder {
+    auto_santa: bool,
     start: Instant,
     frames: u64,
     end: Arc<RecordingEnd>,
@@ -265,6 +269,9 @@ pub struct DiagnosticsRuntime {
     pub pending: Option<BufferedFrame>,
     writer: DiagnosticsWriter,
     recording: Option<DebugRecorder>,
+    // Independent of recorder ownership. A manual stop, timeout or write
+    // failure must not start another recording on the next shuffle frame.
+    santa_until: Option<Instant>,
     origin: Instant,
     seq: u64,
     pub window: String,
@@ -276,6 +283,7 @@ impl DiagnosticsRuntime {
             pending: None,
             writer,
             recording: None,
+            santa_until: None,
             origin: Instant::now(),
             seq: 0,
             window: String::new(),
@@ -303,6 +311,7 @@ impl DiagnosticsRuntime {
             }
             let start = Instant::now();
             self.recording = Some(DebugRecorder {
+                auto_santa: false,
                 start,
                 frames: 0,
                 end,
@@ -310,23 +319,75 @@ impl DiagnosticsRuntime {
                 next_tick: start,
                 interval: Duration::from_secs(1) / cfg.recording_fps,
             });
-        } else if let Some(s) = self.recording.take() {
-            s.end.expected.store(s.frames, Ordering::Release);
-            self.writer.enqueue(Job::Wake);
+        } else {
+            self.stop_recording();
         }
         Ok(())
     }
-    pub fn wake_at(&self) -> Option<Instant> {
-        self.recording.as_ref().map(|r| r.next_tick.min(r.deadline))
+    fn stop_recording(&mut self) {
+        if let Some(s) = self.recording.take() {
+            s.end.expected.store(s.frames, Ordering::Release);
+            self.writer.enqueue(Job::Wake);
+        }
     }
-    pub fn expired(&self) -> bool {
+    /// Called after planning and before publishing the scan that found the board.
+    pub fn observe_santa(
+        &mut self,
+        cfg: &Diagnostics,
+        tracking: bool,
+        now: Instant,
+    ) -> Result<bool> {
+        if !tracking || !cfg.flight_recorder_enabled {
+            if self.santa_until.is_some_and(|end| now >= end) {
+                self.reset_santa();
+            }
+            return Ok(false);
+        }
+        if self.santa_until.replace(now + SANTA_TAIL).is_some() || self.active() {
+            return Ok(false);
+        }
+        let mut auto = cfg.clone();
+        auto.recording_fps = SANTA_FPS;
+        auto.recording_max_secs = auto.recording_max_secs.min(30);
+        self.set_recording(true, &auto)?;
+        if let Some(r) = &mut self.recording {
+            r.auto_santa = true;
+        }
+        Ok(true)
+    }
+    pub fn reset_santa(&mut self) {
+        self.santa_until = None;
+        if self.recording.as_ref().is_some_and(|r| r.auto_santa) {
+            self.stop_recording();
+        }
+    }
+    fn deadline(&self, r: &DebugRecorder) -> Instant {
+        if r.auto_santa
+            && let Some(end) = self.santa_until
+        {
+            return r.deadline.min(end);
+        }
+        r.deadline
+    }
+    pub fn wake_at(&self) -> Option<Instant> {
         self.recording
             .as_ref()
-            .is_some_and(|r| Instant::now() >= r.deadline || r.end.failed.load(Ordering::Acquire))
+            .map(|r| r.next_tick.min(self.deadline(r)))
+    }
+    pub fn expired(&self) -> bool {
+        self.recording.as_ref().is_some_and(|r| {
+            Instant::now() >= self.deadline(r) || r.end.failed.load(Ordering::Acquire)
+        })
     }
     pub fn advance_tick(&mut self) {
         if let Some(r) = &mut self.recording {
-            r.next_tick = Instant::now() + r.interval;
+            let now = Instant::now();
+            let interval = if self.santa_until.is_some_and(|end| now < end) {
+                Duration::from_secs(1) / SANTA_FPS
+            } else {
+                r.interval
+            };
+            r.next_tick = now + interval;
         }
     }
     pub fn trace(&mut self) -> Option<&mut FrameTelemetry> {
@@ -400,9 +461,14 @@ impl DiagnosticsRuntime {
             } else {
                 let _stored = r.end.overflow.set(f);
                 tracing::warn!("诊断队列已满，保存末帧并提前结束录制");
-                let _closed = self.set_recording(false, cfg);
+                self.stop_recording();
+                return;
             }
-            self.advance_tick();
+            // RecorderTick is already scheduled from the start of the capture.
+            // Don't add its capture/clone time to every interval.
+            if f.telemetry.phase != FramePhase::RecorderTick {
+                self.advance_tick();
+            }
         }
     }
     pub fn dump(&mut self, cfg: &Diagnostics, slug: &str, reason: &str) -> bool {
@@ -947,6 +1013,78 @@ mod tests {
                 .map(|t| t.frame_seq),
             Some(3)
         );
+        Ok(())
+    }
+    #[test]
+    fn santa_records_the_first_scan_and_reveal_then_rearms() -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let cfg = Diagnostics {
+            output_dir: tmp.path().into(),
+            recording_export_mp4: false,
+            ..Default::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        let mut rt = DiagnosticsRuntime::new(DiagnosticsWriter::new(move |ev| {
+            let _sent = tx.send(ev);
+        })?);
+        let now = Instant::now();
+        assert!(!rt.observe_santa(&cfg, false, now)?);
+        rt.pending = Some(frame(10, 48, 50));
+        assert!(rt.observe_santa(&cfg, true, now)?);
+        rt.flush(&cfg);
+        let r = rt.recording.as_ref().ok_or("missing auto recording")?;
+        assert_eq!(r.interval, Duration::from_secs(1) / 30);
+        assert_eq!(r.deadline - r.start, Duration::from_secs(30));
+        let last = now + Duration::from_secs(10);
+        assert!(!rt.observe_santa(&cfg, true, last)?);
+        rt.publish(Some(frame(11, 48, 50)), &cfg);
+        assert!(!rt.observe_santa(&cfg, false, last + Duration::from_secs(4))?);
+        assert!(rt.active());
+        rt.publish(Some(frame(12, 48, 50)), &cfg);
+        assert!(!rt.observe_santa(&cfg, false, last + SANTA_TAIL)?);
+        assert!(!rt.active());
+        let dir = match rx.recv_timeout(Duration::from_secs(5))? {
+            WriterEvent::Finished {
+                dir,
+                frames: 3,
+                warning: None,
+                ..
+            } => dir,
+            e => return Err(format!("unexpected event {e:?}").into()),
+        };
+        let rows = read_timeline(&dir.join("timeline.jsonl"))?;
+        assert_eq!(
+            rows.iter().map(|t| t.frame_seq).collect::<Vec<_>>(),
+            [10, 11, 12]
+        );
+        assert!(rt.observe_santa(&cfg, true, last + SANTA_TAIL)?);
+        rt.reset_santa();
+        assert!(!rt.active());
+        Ok(())
+    }
+    #[test]
+    fn santa_respects_manual_recording_stop_and_disabled_blackbox() -> TestResult {
+        let tmp = tempfile::tempdir()?;
+        let mut cfg = Diagnostics {
+            output_dir: tmp.path().into(),
+            flight_recorder_enabled: false,
+            recording_export_mp4: false,
+            ..Default::default()
+        };
+        let mut rt = DiagnosticsRuntime::new(DiagnosticsWriter::new(|_| {})?);
+        let now = Instant::now();
+        assert!(!rt.observe_santa(&cfg, true, now)?);
+        assert!(!rt.active());
+        cfg.flight_recorder_enabled = true;
+        rt.set_recording(true, &cfg)?;
+        assert!(!rt.observe_santa(&cfg, true, now)?);
+        rt.reset_santa();
+        assert!(rt.active());
+        rt.set_recording(false, &cfg)?;
+        assert!(rt.observe_santa(&cfg, true, now)?);
+        rt.set_recording(false, &cfg)?;
+        assert!(!rt.observe_santa(&cfg, true, now + Duration::from_secs(1))?);
+        assert!(!rt.active());
         Ok(())
     }
     #[test]

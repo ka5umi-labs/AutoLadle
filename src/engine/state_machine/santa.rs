@@ -16,6 +16,7 @@ pub(super) struct Round {
     layout: Option<Layout>,
     estimated: bool,
     motion: Option<(Motion, u8)>, // first sample and most recent phase
+    observation: Option<Observation>,
     started: Option<Instant>,
     last: Option<Instant>,
     reveal: Option<usize>,
@@ -88,6 +89,7 @@ impl Round {
     }
 
     fn advance(&mut self, obs: Observation, now: Instant) -> Option<usize> {
+        self.observation = Some(obs);
         let start = *self.started.get_or_insert(now);
         let last = self.last.replace(now);
         if self.prize.is_some()
@@ -198,6 +200,15 @@ pub(in crate::engine) fn target_current(
 }
 
 impl AutomationEngine {
+    #[cfg(windows)]
+    pub(in crate::engine) fn santa_trace(&self) -> Option<String> {
+        let r = &self.santa;
+        Some(format!(
+            "santa layout={:?} observation={:?} prize={:?} swaps={} estimated={}",
+            r.layout, r.observation?, r.prize, r.swaps, r.estimated
+        ))
+    }
+
     pub(super) fn santa_reward<D: VisionDetector + ?Sized>(
         &mut self,
         v: &mut View<'_, D>,

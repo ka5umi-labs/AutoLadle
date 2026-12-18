@@ -312,7 +312,7 @@ export component SettingsPage inherits VerticalLayout {
                 horizontal-stretch: 1;
                 preferred-width: 0px;
                 label: "开启黑匣子";
-                description: "环形缓存近期扫描帧与决策上下文";
+                description: "缓存近期扫描帧与决策，自动录制圣诞帽小游戏";
                 checked <=> AppState.draft-flight-recorder-enabled;
                 toggled(_) => { AppState.draft-edited(); }
             }
