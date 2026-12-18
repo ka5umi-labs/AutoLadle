@@ -114,6 +114,12 @@ impl Round {
                 self.finish_motion();
             }
             Observation::Swap(a, b) if self.settled => {
+                // The landing frame between a rotation and a pair may be
+                // missing. Apply the older permutation before the new swap.
+                if self.motion.is_some() {
+                    self.estimated = true;
+                    self.finish_motion();
+                }
                 if self.moving != Some((a, b)) {
                     self.estimated |= self.moving.is_some();
                     self.moving = Some((a, b));
@@ -126,6 +132,7 @@ impl Round {
                 }
             }
             Observation::Shuffle(motion) if self.settled => {
+                self.estimated |= self.moving.take().is_some();
                 if let Some((first, last)) = &mut self.motion
                     && first.path == motion.path
                 {
@@ -347,6 +354,54 @@ mod tests {
             Some(1)
         );
         assert!(r.estimated);
+    }
+
+    #[test]
+    fn three_hat_rotation_counts_once_and_preserves_order_without_a_landing_frame() {
+        for (phases, expected) in [([2, 5, 8, 11, 12], 1), ([12, 11, 8, 5, 2], 0)] {
+            let mut r = Round {
+                layout: Some(Layout::Three),
+                ..Round::default()
+            };
+            let now = Instant::now();
+            for obs in [Reveal(1), Reveal(1), Seated, Swap(1, 2), Seated] {
+                assert_eq!(r.advance(obs, now), None);
+            }
+            for phase in phases {
+                let motion = Motion {
+                    path: [2, 0, 1, 3],
+                    phase,
+                };
+                assert_eq!(r.advance(Observation::Shuffle(motion), now), None);
+                assert_eq!(r.advance(Unclear, now), None);
+            }
+            assert_eq!(r.advance(Seated, now), None);
+            assert_eq!((r.swaps, r.prize, r.estimated), (2, Some(expected), false));
+        }
+
+        let mut r = Round {
+            layout: Some(Layout::Three),
+            ..Round::default()
+        };
+        let now = Instant::now();
+        for obs in [Reveal(1), Reveal(1), Seated, Swap(1, 2)] {
+            assert_eq!(r.advance(obs, now), None);
+        }
+        for phase in [4, 12] {
+            assert_eq!(
+                r.advance(
+                    Observation::Shuffle(Motion {
+                        path: [2, 0, 1, 3],
+                        phase
+                    }),
+                    now
+                ),
+                None
+            );
+        }
+        assert_eq!(r.advance(Swap(1, 2), now), None);
+        assert_eq!(r.advance(Seated, now), None);
+        assert_eq!((r.swaps, r.prize, r.estimated), (3, Some(2), true));
     }
 
     #[test]

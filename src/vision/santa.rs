@@ -220,7 +220,46 @@ impl<'a> Board<'a> {
                 }
             }
         }
+        // A pair always leaves one crown in place. Only try a full rotation
+        // when all three have left their slots.
+        if scores.iter().all(|&n| n < 65)
+            && let Some(motion) = self.three_rotation()
+        {
+            return Observation::Shuffle(motion);
+        }
         Observation::Unclear
+    }
+
+    fn three_rotation(&self) -> Option<Motion> {
+        // Clockwise: top -> right -> left -> top. In the Dec 18 recording
+        // the crowns bow out by about 24 reference pixels at mid-move.
+        // Fit all three arcs at a common phase. The reverse motion follows
+        // the same arcs in decreasing phase, resolved by Round::finish_motion.
+        const PATH: [usize; 4] = [2, 0, 1, 3];
+        const BEND: [(i32, i32); 3] = [(24, -12), (-24, -12), (0, 24)];
+        (2..=14)
+            .filter_map(|phase| {
+                let arc = phase * (16 - phase);
+                let mut total = 0;
+                for (i, (x, y)) in THREE.into_iter().enumerate() {
+                    let (tx, ty) = THREE[PATH[i]];
+                    let (dx, dy) = BEND[i];
+                    let score = self.crown(
+                        x + (tx - x) * phase / 16 + dx * arc / 64,
+                        y + (ty - y) * phase / 16 + dy * arc / 64,
+                    );
+                    if score < 55 {
+                        return None;
+                    }
+                    total += score;
+                }
+                Some((total, phase))
+            })
+            .max()
+            .map(|(_, phase)| Motion {
+                path: PATH,
+                phase: phase as u8,
+            })
     }
 
     // Match the *union* of crown silhouettes, not four independent centroids:
@@ -309,6 +348,56 @@ impl<'a> Board<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_hat_rotation_follows_the_recorded_crowns_only_when_all_three_move() {
+        let mut frame = FrameBuffer {
+            width: 552,
+            height: 955,
+            rgba: vec![0; 552 * 955 * 4],
+            gray: vec![],
+        };
+        // Red centroids measured independently on frames 224..228 of the
+        // Dec 18 replay. Keep the regression runnable without private PNGs.
+        let mut last = 0;
+        for centers in [
+            [(297, 446), (208, 546), (332, 569)],
+            [(321, 464), (212, 522), (308, 577)],
+            [(343, 491), (222, 489), (274, 583)],
+            [(345, 515), (238, 469), (250, 579)],
+            [(346, 526), (247, 461), (240, 576)],
+        ] {
+            frame.rgba.fill(0);
+            for (index, (cx, cy)) in centers.into_iter().enumerate() {
+                for dy in -30..=30 {
+                    for dx in -21..=21 {
+                        if 100 * dx * dx + 49 * dy * dy <= 210 * 210 {
+                            let i = ((cy + dy) * 552 + cx + dx) as usize * 4;
+                            frame.rgba[i..i + 3].copy_from_slice(&[221, 130, 128]);
+                        }
+                    }
+                }
+                let obs = Board {
+                    frame: &frame,
+                    cx: 276,
+                    bottom: 693,
+                    span: 355,
+                }
+                .read(Layout::Three);
+                if index < 2 {
+                    assert_eq!(obs, Observation::Unclear);
+                } else {
+                    assert!(
+                        matches!(obs, Observation::Shuffle(m) if m.path == [2, 0, 1, 3] && m.phase > last),
+                        "{obs:?}"
+                    );
+                    if let Observation::Shuffle(m) = obs {
+                        last = m.phase;
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn square_motion_distinguishes_cycles_and_simultaneous_swaps() {

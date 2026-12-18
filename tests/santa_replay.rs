@@ -272,6 +272,76 @@ fn santa_entry_and_settlement() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires the Dec 18 three-hat rotation recording"]
+fn three_hat_rotation_between_bottom_swaps() -> Result<()> {
+    #[derive(Default)]
+    struct Trace(String);
+    impl VisionDetector for Trace {
+        fn notice(&mut self, message: &str) {
+            self.0 = message.to_owned();
+        }
+        fn detect(&mut self, _: &FrameBuffer, _: &'static str) -> Result<Option<Detection>> {
+            Ok(None)
+        }
+    }
+    let dir = std::path::Path::new("diagnostics/recordings/20261218-200605-33660");
+    let rows = autoladle::diagnostics::read_timeline(&dir.join("timeline.jsonl"))?;
+    let cfg = AppConfig::default();
+    let origin = Instant::now();
+    let mut engines: [AutomationEngine; 4] = Default::default();
+    let mut traces: [Trace; 4] = Default::default();
+    let mut picks = [0; 4];
+    let load = |i: usize| -> Result<FrameBuffer> {
+        let img = image::open(dir.join(format!("frames/r{i:06}.png")))?.into_rgba8();
+        let mut frame = FrameBuffer {
+            width: img.width(),
+            height: img.height(),
+            rgba: img.into_raw(),
+            gray: vec![],
+        };
+        assert!(frame.refresh_gray());
+        Ok(frame)
+    };
+    // Include the opening reveal, the entire shuffle and the first glows.
+    // Frames 224..228 carry the candy from lower right to lower left.
+    // The next pair returns it to lower right, the final pair leaves it there.
+    for (i, row) in rows.iter().enumerate().take(280) {
+        let frame = load(i)?;
+        let now = origin + Duration::from_millis(row.elapsed_ms - rows[0].elapsed_ms);
+        for (index, engine) in engines.iter_mut().enumerate() {
+            // The live click ended the selectable state after two frames.
+            // Subsample the shuffle, preserving both confirmation frames.
+            if i < 273 && (1..=2).contains(&index) && i % 2 != index - 1 {
+                continue;
+            }
+            // Reverse just the rotation to test the opposite direction.
+            // Lower right -> top -> top -> lower left.
+            let reversed;
+            let sample = if index == 3 && (224..=228).contains(&i) {
+                reversed = load(228 - (i - 224))?;
+                &reversed
+            } else {
+                &frame
+            };
+            let trace = &mut traces[index];
+            if let Some(plan) = engine.plan(&cfg, sample, trace, now, true)? {
+                let action = plan.action();
+                eprintln!("sample={index} frame={i} {} {action:?}", trace.0);
+                assert_eq!((action.id, action.kind), ("santa_hat", ActionKind::Click));
+                assert_eq!(i, 274);
+                assert!(trace.0.contains("7 次换位，跟踪完成"));
+                let expected_x = if index == 3 { 203 } else { 345 };
+                assert!(action.x.abs_diff(expected_x) < 16 && action.y.abs_diff(577) < 16);
+                picks[index] += 1;
+                assert!(engine.finish_at(plan, Ok(()), now)?.is_some());
+            }
+        }
+    }
+    assert_eq!(picks, [1, 1, 1, 1]);
+    Ok(())
+}
+
 // Use the native recorder's PNGs and timestamps: the MP4 can duplicate or drop
 // frames. This particular low-rate capture exercises the best-effort path.
 #[test]
