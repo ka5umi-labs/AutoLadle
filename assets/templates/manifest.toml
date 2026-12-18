@@ -921,13 +921,14 @@ click_bottom_box = { width = 22, height = 16 }
 click_offset_y = -10
 roi = { anchor = "FullNormalized", x = 0.14, y = 0.16, width = 0.72, height = 0.66 }
 
-# 仅「恭喜你，找到了礼物！」结算页；绿色按钮裁片包括获取奖励 x2 和视频标志。
+# 选对和选错都有奖励。按完整标题区分圣诞帽结算与同样显示精灵图标的其他奖励。
 [[templates]]
 id = "santa_reward_marker"
 file = "santa_reward_marker.png"
+variants = ["santa_reward_miss.png"]
 source_scale = 1.134099617
 threshold = 0.81
-roi = { anchor = "Center", x = 0.0, y = -0.072, width = 0.38, height = 0.067 }
+roi = { anchor = "Center", x = 0.0, y = -0.072, width = 0.46, height = 0.067 }
 
 [[templates]]
 id = "santa_reward_x2"

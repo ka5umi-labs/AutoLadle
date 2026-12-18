@@ -3579,6 +3579,63 @@ fn highlighted_jar_reward_requires_its_title_on_the_claim_frame() -> Result<()> 
 }
 
 #[test]
+fn missed_santa_gift_settles_once_and_respects_the_ad_pass() -> Result<()> {
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut cfg = isolated();
+    cfg.map_events.santa_hat = true;
+    let now = Instant::now();
+    let later = now + Duration::from_secs(3);
+    for incident in [
+        "20261218-200619-reward-context",
+        "20261218-150523-reward-context",
+    ] {
+        let Some(original) = recorded_frame(incident, 19)? else {
+            continue;
+        };
+        for scale in SCALES {
+            let mut frame = scaled(&original, scale)?;
+            cache.prepare(frame.width, frame.height)?;
+            let title = cache.detect("santa_reward_marker", &frame).ok_or_else(|| {
+                problem(format!("{incident} @ {scale}: missing consolation title"))
+            })?;
+            for pass in [true, false] {
+                cfg.privileges.ad_free_pass = pass;
+                let mut engine = AutomationEngine::new();
+                let action = observe(&mut engine, &cfg, &frame, &cache, now)?.ok_or_else(|| {
+                    problem(format!("{incident} @ {scale}: no action, pass={pass}"))
+                })?;
+                if pass {
+                    assert_eq!(
+                        (action.id, action.kind),
+                        ("santa_reward_x2", ActionKind::Click)
+                    );
+                    let r = action.bounds;
+                    for (x, y) in [(r.x, r.y), (r.x + r.width - 1, r.y + r.height - 1)] {
+                        let (x, y) = original_point(x, y, &frame, &original);
+                        assert!(
+                            inside((216, 519, 336, 562), x, y - TOP),
+                            "{incident} @ {scale}: {r:?}"
+                        );
+                    }
+                } else {
+                    assert_eq!(
+                        (action.id, action.kind),
+                        ("santa_reward_marker", ActionKind::ClickBackdrop)
+                    );
+                }
+                assert!(observe(&mut engine, &cfg, &frame, &cache, later)?.is_none());
+            }
+            // Other reward cards can have both this token and the green button.
+            paint(&mut frame, title, [140; 3]);
+            assert!(frame.refresh_gray());
+            assert!(cache.detect("santa_reward_marker", &frame).is_none());
+            assert!(cache.detect("santa_reward_x2", &frame).is_some());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn snow_map_santa_after_sidebar_pan_targets_the_body() -> Result<()> {
     let incident = "20261218-150420-sidebar-backoff";
     let Some(entry) = recorded_frame(incident, 16)? else {
