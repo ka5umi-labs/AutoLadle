@@ -3579,6 +3579,52 @@ fn highlighted_jar_reward_requires_its_title_on_the_claim_frame() -> Result<()> 
 }
 
 #[test]
+fn snow_map_santa_after_sidebar_pan_targets_the_body() -> Result<()> {
+    let incident = "20261218-150420-sidebar-backoff";
+    let Some(entry) = recorded_frame(incident, 16)? else {
+        return Ok(());
+    };
+    let mut cache = stock_cache(Path::new(ROOT))?;
+    let mut cfg = isolated();
+    cfg.map_events.santa_hat = true;
+    for (n, cx, cy) in [(18, 275, 443), (19, 275, 443), (17, 302, 411)] {
+        let original =
+            recorded_frame(incident, n)?.ok_or_else(|| problem("missing Santa frame"))?;
+        for scale in SCALES {
+            let mut engine = AutomationEngine::new();
+            let now = Instant::now();
+            let hud = scaled(&entry, scale)?;
+            cache.prepare(hud.width, hud.height)?;
+            assert!(cache.detect("santa_entity", &hud).is_none());
+            assert_eq!(
+                observe(&mut engine, &cfg, &hud, &cache, now)?.map(|a| a.id),
+                Some("santa_entry"),
+                "portrait @ {scale}"
+            );
+            let frame = scaled(&original, scale)?;
+            let action = observe(
+                &mut engine,
+                &cfg,
+                &frame,
+                &cache,
+                now + Duration::from_millis(999),
+            )?
+            .ok_or_else(|| problem(format!("missed Santa {n} @ {scale}")))?;
+            assert_eq!(action.id, "santa_entity");
+            let r = action.bounds;
+            for (x, row) in [(r.x, r.y), (r.x + r.width - 1, r.y + r.height - 1)] {
+                let (x, row) = original_point(x, row, &frame, &original);
+                assert!(
+                    inside((cx - 25, cy - 18, cx + 25, cy + 18), x, row - TOP),
+                    "{n} @ {scale}: {r:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn snow_map_snail_after_sidebar_pan_lands_on_the_scarf_and_foot() -> Result<()> {
     let incident = "20261217-173501-sidebar-backoff";
     let Some(entry) = recorded_frame(incident, 17)? else {
